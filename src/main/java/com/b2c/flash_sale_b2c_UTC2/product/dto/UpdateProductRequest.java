@@ -29,6 +29,11 @@ public class UpdateProductRequest {
 
     private String description;
 
+    @Size(max = 500, message = "URL ảnh tối đa 500 ký tự")
+    private String imageUrl;
+
+    private List<String> imageUrls;
+
     private List<TierVariationConfigDto> tierVariationConfigs;
 
     @Pattern(regexp = "ACTIVE|INACTIVE|OUT_OF_STOCK", message = "Trạng thái chỉ có thể là ACTIVE, INACTIVE hoặc OUT_OF_STOCK")

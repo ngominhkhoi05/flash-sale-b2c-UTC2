@@ -27,4 +27,12 @@ public interface OrderService {
     OrderResponse updateOrderStatusBySeller(Long sellerUserId, Long orderId, UpdateOrderStatusRequest request);
 
     com.b2c.flash_sale_b2c_UTC2.order.dto.QrOrderDetailResponse getOrderQrDetail(Long buyerId, String orderCode);
+
+    OrderResponse updatePaymentMethod(Long buyerId, Long orderId, com.b2c.flash_sale_b2c_UTC2.order.dto.UpdatePaymentMethodRequest request);
+
+    com.b2c.flash_sale_b2c_UTC2.order.dto.OrderFailedDetailResponse getOrderFailedDetail(Long buyerId, String orderCode);
+
+    com.b2c.flash_sale_b2c_UTC2.order.dto.OrderExpiredDetailResponse getOrderExpiredDetail(Long buyerId, String orderCode);
+
+    List<OrderResponse> getBuyerOrdersByCodes(Long buyerId, String codes);
 }

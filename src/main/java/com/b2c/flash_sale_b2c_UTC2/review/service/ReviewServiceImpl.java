@@ -5,7 +5,13 @@ import com.b2c.flash_sale_b2c_UTC2.common.exception.BusinessException;
 import com.b2c.flash_sale_b2c_UTC2.image.entity.Image;
 import com.b2c.flash_sale_b2c_UTC2.image.enums.ImageOwnerType;
 import com.b2c.flash_sale_b2c_UTC2.image.repository.ImageRepository;
+import com.b2c.flash_sale_b2c_UTC2.order.entity.Order;
+import com.b2c.flash_sale_b2c_UTC2.order.entity.OrderItem;
+import com.b2c.flash_sale_b2c_UTC2.order.exception.OrderErrorCode;
+import com.b2c.flash_sale_b2c_UTC2.order.repository.OrderItemRepository;
+import com.b2c.flash_sale_b2c_UTC2.order.repository.OrderRepository;
 import com.b2c.flash_sale_b2c_UTC2.product.repository.ProductRepository;
+import com.b2c.flash_sale_b2c_UTC2.review.dto.CreateOrderReviewRequest;
 import com.b2c.flash_sale_b2c_UTC2.review.dto.ProductReviewResponse;
 import com.b2c.flash_sale_b2c_UTC2.review.dto.ProductReviewsPageResponse;
 import com.b2c.flash_sale_b2c_UTC2.review.dto.RatingDistributionDto;
@@ -13,6 +19,7 @@ import com.b2c.flash_sale_b2c_UTC2.review.dto.ReplyReviewRequest;
 import com.b2c.flash_sale_b2c_UTC2.review.dto.SellerReplyDto;
 import com.b2c.flash_sale_b2c_UTC2.review.dto.SellerReviewItemResponse;
 import com.b2c.flash_sale_b2c_UTC2.review.dto.SellerReviewSummaryResponse;
+import com.b2c.flash_sale_b2c_UTC2.review.dto.SubmitOrderReviewResponse;
 import com.b2c.flash_sale_b2c_UTC2.review.entity.ProductReview;
 import com.b2c.flash_sale_b2c_UTC2.review.exception.ReviewErrorCode;
 import com.b2c.flash_sale_b2c_UTC2.review.repository.ProductReviewRepository;
@@ -48,6 +55,8 @@ public class ReviewServiceImpl implements ReviewService {
     private final ImageRepository imageRepository;
     private final UserRepository userRepository;
     private final StoreRepository storeRepository;
+    private final OrderRepository orderRepository;
+    private final OrderItemRepository orderItemRepository;
 
     @Override
     public ProductReviewsPageResponse getProductReviews(Long productId, Integer rating, Boolean hasMedia, Pageable pageable) {
@@ -316,6 +325,68 @@ public class ReviewServiceImpl implements ReviewService {
                 .comment(saved.getComment() != null ? saved.getComment() : "")
                 .sellerReply(replyDto)
                 .createdAt(saved.getCreatedAt())
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public SubmitOrderReviewResponse createOrderReview(Long buyerUserId, Long orderId, CreateOrderReviewRequest request) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new BusinessException(OrderErrorCode.ORDER_NOT_FOUND));
+        if (!order.getBuyer().getId().equals(buyerUserId)) {
+            throw new BusinessException(ReviewErrorCode.REVIEW_ACCESS_DENIED);
+        }
+        if (!"COMPLETED".equals(order.getStatus())) {
+            throw new BusinessException(ReviewErrorCode.REVIEW_ORDER_NOT_COMPLETED);
+        }
+
+        List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
+        if (items.isEmpty()) {
+            throw new BusinessException(OrderErrorCode.EMPTY_ORDER_ITEMS);
+        }
+
+        OrderItem targetItem = items.stream()
+                .filter(i -> productReviewRepository.findByOrderItemId(i.getId()).isEmpty())
+                .findFirst()
+                .orElseThrow(() -> new BusinessException(ReviewErrorCode.REVIEW_ALREADY_EXISTS));
+
+        User buyer = order.getBuyer();
+        Instant now = Instant.now();
+        ProductReview review = ProductReview.builder()
+                .user(buyer)
+                .product(targetItem.getVariant().getProduct())
+                .orderItem(targetItem)
+                .rating(request.getRating().shortValue())
+                .comment(request.getComment() != null ? request.getComment().trim() : "")
+                .status("VISIBLE")
+                .createdAt(now)
+                .updatedAt(now)
+                .build();
+
+        ProductReview saved = productReviewRepository.save(review);
+
+        if (request.getMediaUrls() != null && !request.getMediaUrls().isEmpty()) {
+            int orderIdx = 0;
+            for (String url : request.getMediaUrls()) {
+                if (url == null || url.isBlank()) continue;
+                Image img = Image.builder()
+                        .ownerType(ImageOwnerType.REVIEW)
+                        .ownerId(saved.getId())
+                        .url(url.trim())
+                        .displayOrder(orderIdx++)
+                        .isPrimary(orderIdx == 1)
+                        .status("ACTIVE")
+                        .createdAt(now)
+                        .updatedAt(now)
+                        .build();
+                imageRepository.save(img);
+            }
+        }
+
+        return SubmitOrderReviewResponse.builder()
+                .success(true)
+                .reviewId(saved.getId())
+                .message("Đánh giá sản phẩm thành công")
                 .build();
     }
 }

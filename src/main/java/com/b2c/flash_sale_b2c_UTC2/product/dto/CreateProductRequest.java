@@ -29,6 +29,11 @@ public class CreateProductRequest {
 
     private String description;
 
+    @Size(max = 500, message = "URL ảnh tối đa 500 ký tự")
+    private String imageUrl;
+
+    private List<String> imageUrls;
+
     private List<TierVariationConfigDto> tierVariationConfigs;
 
     @NotEmpty(message = "Sản phẩm phải có ít nhất một biến thể phân loại (SKU)")

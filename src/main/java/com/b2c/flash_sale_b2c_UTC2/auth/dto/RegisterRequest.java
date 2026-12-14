@@ -19,7 +19,7 @@ public class RegisterRequest {
     private String email;
 
     @NotBlank(message = "Mật khẩu không được để trống")
-    @Size(min = 6, message = "Mật khẩu phải chứa ít nhất 6 ký tự")
+    @Size(min = 8, message = "Mật khẩu phải chứa ít nhất 8 ký tự")
     private String password;
 
     @NotBlank(message = "Họ và tên không được để trống")

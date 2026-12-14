@@ -5,7 +5,9 @@ import com.b2c.flash_sale_b2c_UTC2.common.exception.BusinessException;
 import com.b2c.flash_sale_b2c_UTC2.flashsale.dto.ActiveFlashSaleDto;
 import com.b2c.flash_sale_b2c_UTC2.flashsale.entity.FlashSaleItem;
 import com.b2c.flash_sale_b2c_UTC2.flashsale.repository.FlashSaleItemRepository;
+import com.b2c.flash_sale_b2c_UTC2.image.entity.Image;
 import com.b2c.flash_sale_b2c_UTC2.image.enums.ImageOwnerType;
+import com.b2c.flash_sale_b2c_UTC2.image.repository.ImageRepository;
 import com.b2c.flash_sale_b2c_UTC2.image.service.ImageService;
 import com.b2c.flash_sale_b2c_UTC2.order.repository.OrderItemRepository;
 import com.b2c.flash_sale_b2c_UTC2.product.dto.CreateProductRequest;
@@ -72,6 +74,7 @@ public class ProductServiceImpl implements ProductService {
     private final ProductReviewRepository productReviewRepository;
     private final ProductVariantMapper productVariantMapper;
     private final ImageService imageService;
+    private final ImageRepository imageRepository;
 
     private final StringRedisTemplate redisTemplate;
 
@@ -103,6 +106,10 @@ public class ProductServiceImpl implements ProductService {
                 .build();
 
         Product savedProduct = productRepository.save(product);
+        if (savedProduct.getSlug() == null || savedProduct.getSlug().isBlank()) {
+            savedProduct.setSlug(generateProductSlug(savedProduct.getName(), savedProduct.getId()));
+            savedProduct = productRepository.save(savedProduct);
+        }
 
         List<ProductVariant> variants = new ArrayList<>();
         for (CreateProductVariantRequest vReq : request.getVariants()) {
@@ -121,6 +128,8 @@ public class ProductServiceImpl implements ProductService {
         }
 
         List<ProductVariant> savedVariants = productVariantRepository.saveAll(variants);
+
+        saveExternalProductImageUrls(savedProduct.getId(), request.getImageUrl(), request.getImageUrls());
 
         publishIndexEvent(ProductIndexEvent.upsert(savedProduct.getId()));
 
@@ -159,6 +168,7 @@ public class ProductServiceImpl implements ProductService {
         }
 
         Product updatedProduct = productRepository.save(product);
+        saveExternalProductImageUrls(updatedProduct.getId(), request.getImageUrl(), request.getImageUrls());
         List<ProductVariant> currentVariants = productVariantRepository.findByProductId(updatedProduct.getId());
 
         publishIndexEvent(ProductIndexEvent.upsert(updatedProduct.getId()));
@@ -433,6 +443,63 @@ public class ProductServiceImpl implements ProductService {
         List<ProductVariant> allVariants = productVariantRepository.findByProductId(productId);
 
         return buildProductDetailResponse(product, allVariants);
+    }
+
+    private String generateProductSlug(String name, Long id) {
+        String normalized = java.text.Normalizer.normalize(name == null ? "" : name, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'd')
+                .toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^a-z0-9]+", "-")
+                .replaceAll("^-|-$", "");
+        String base = normalized.isBlank() ? "san-pham" : normalized;
+        if (base.length() > 220) {
+            base = base.substring(0, 220);
+        }
+        return base + "-" + id;
+    }
+
+    private void saveExternalProductImageUrls(Long productId, String primaryUrl, List<String> imageUrls) {
+        List<String> validUrls = new ArrayList<>();
+        if (primaryUrl != null && !primaryUrl.isBlank() && primaryUrl.trim().matches("^https?://.*")) {
+            validUrls.add(primaryUrl.trim());
+        }
+        if (imageUrls != null) {
+            for (String u : imageUrls) {
+                if (u != null && !u.isBlank() && u.trim().matches("^https?://.*") && !validUrls.contains(u.trim())) {
+                    validUrls.add(u.trim());
+                }
+            }
+        }
+        if (validUrls.isEmpty()) {
+            return;
+        }
+
+        List<Image> existingActive = imageRepository.findByOwnerTypeAndOwnerIdAndStatusOrderByDisplayOrderAsc(
+                ImageOwnerType.PRODUCT, productId, "ACTIVE");
+        boolean hasPrimary = existingActive.stream().anyMatch(img -> Boolean.TRUE.equals(img.getIsPrimary()));
+        Set<String> existingUrls = existingActive.stream()
+                .map(Image::getUrl)
+                .collect(Collectors.toSet());
+
+        int nextOrder = existingActive.size();
+        for (String url : validUrls) {
+            if (existingUrls.contains(url)) {
+                continue;
+            }
+            boolean makePrimary = !hasPrimary;
+            imageRepository.save(Image.builder()
+                    .ownerType(ImageOwnerType.PRODUCT)
+                    .ownerId(productId)
+                    .url(url.length() > 500 ? url.substring(0, 500) : url)
+                    .displayOrder(nextOrder++)
+                    .isPrimary(makePrimary)
+                    .status("ACTIVE")
+                    .build());
+            hasPrimary = true;
+            existingUrls.add(url);
+        }
     }
 
     private Store getApprovedSellerStore(Long userId) {

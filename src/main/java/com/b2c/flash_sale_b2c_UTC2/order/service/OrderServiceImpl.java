@@ -619,4 +619,177 @@ public class OrderServiceImpl implements OrderService {
 
         return itemResponses;
     }
+
+    @Override
+    @Transactional
+    public OrderResponse updatePaymentMethod(
+            Long buyerId,
+            Long orderId,
+            com.b2c.flash_sale_b2c_UTC2.order.dto.UpdatePaymentMethodRequest request
+    ) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new BusinessException(OrderErrorCode.ORDER_NOT_FOUND));
+        if (!order.getBuyer().getId().equals(buyerId)) {
+            throw new BusinessException(OrderErrorCode.ORDER_ACCESS_DENIED);
+        }
+
+        String method = request.getPaymentMethod().trim().toUpperCase();
+        if (!"COD".equals(method) && !"ZALOPAY".equals(method) && !"CREDIT_CARD".equals(method)) {
+            throw new BusinessException(OrderErrorCode.INVALID_STATUS_TRANSITION);
+        }
+
+        if ("PENDING_PAYMENT".equals(order.getStatus()) || "PAYMENT_FAILED".equals(order.getStatus())) {
+            if ("COD".equals(method) || "CREDIT_CARD".equals(method)) {
+                order.setStatus("PENDING");
+            }
+            order.setUpdatedAt(Instant.now());
+            order = orderRepository.save(order);
+        } else if (!"PENDING".equals(order.getStatus())) {
+            throw new BusinessException(OrderErrorCode.INVALID_STATUS_TRANSITION);
+        }
+
+        if ("CREDIT_CARD".equals(method)) {
+            Instant now = Instant.now();
+            var existing = paymentRepository.findByOrderId(order.getId());
+            if (existing.isEmpty()) {
+                var payment = com.b2c.flash_sale_b2c_UTC2.payment.entity.Payment.builder()
+                        .order(order)
+                        .paymentMethod("CREDIT_CARD")
+                        .transactionCode("CC-" + order.getOrderCode() + "-" + System.currentTimeMillis())
+                        .amount(order.getTotalAmount())
+                        .status("PAID")
+                        .paidAt(now)
+                        .build();
+                paymentRepository.save(payment);
+            } else {
+                var payment = existing.get(0);
+                payment.setPaymentMethod("CREDIT_CARD");
+                payment.setStatus("PAID");
+                payment.setPaidAt(now);
+                paymentRepository.save(payment);
+            }
+        }
+
+        OrderResponse enriched = getBuyerOrderDetail(buyerId, order.getId());
+
+        if (wsBroadcaster != null) {
+            try {
+                if (order.getStore() != null) {
+                    wsBroadcaster.broadcastNewOrderToStore(order.getStore().getId(), enriched);
+                }
+                if (order.getBuyer() != null && order.getBuyer().getEmail() != null) {
+                    wsBroadcaster.sendOrderStatusUpdateToUser(
+                            order.getBuyer().getEmail(),
+                            order.getOrderCode(),
+                            order.getId(),
+                            order.getStatus()
+                    );
+                }
+            } catch (Exception e) {
+                log.warn("[WS] Failed to broadcast payment-method update for orderId={}: {}", orderId, e.getMessage());
+            }
+        }
+
+        return enriched;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public com.b2c.flash_sale_b2c_UTC2.order.dto.OrderFailedDetailResponse getOrderFailedDetail(Long buyerId, String orderCode) {
+        List<Order> orders = loadOwnedOrdersByCsv(buyerId, orderCode);
+        Order first = orders.get(0);
+        BigDecimal grandTotal = orders.stream()
+                .map(Order::getTotalAmount)
+                .filter(java.util.Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        String paymentMethod = "ZALOPAY";
+        var payments = paymentRepository.findByOrderId(first.getId());
+        if (!payments.isEmpty() && payments.get(0).getPaymentMethod() != null) {
+            paymentMethod = payments.get(0).getPaymentMethod();
+        }
+
+        return com.b2c.flash_sale_b2c_UTC2.order.dto.OrderFailedDetailResponse.builder()
+                .orderCodes(orders.stream().map(Order::getOrderCode).toList())
+                .transactionId(first.getOrderCode())
+                .grandTotal(grandTotal)
+                .heldUntil(first.getExpiresAt() != null ? first.getExpiresAt() : Instant.now().plusSeconds(900))
+                .rejectionReason("Giao dịch thanh toán chưa hoàn tất hoặc bị từ chối.")
+                .address(com.b2c.flash_sale_b2c_UTC2.order.dto.OrderFailedDetailResponse.AddressDto.builder()
+                        .recipientName(first.getRecipientName())
+                        .recipientPhone(first.getRecipientPhone())
+                        .addressText(first.getShippingAddressText())
+                        .build())
+                .paymentMethod(paymentMethod)
+                .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public com.b2c.flash_sale_b2c_UTC2.order.dto.OrderExpiredDetailResponse getOrderExpiredDetail(Long buyerId, String orderCode) {
+        List<Order> orders = loadOwnedOrdersByCsv(buyerId, orderCode);
+        Order first = orders.get(0);
+
+        List<String> itemSummaries = new ArrayList<>();
+        int totalItems = 0;
+        for (Order o : orders) {
+            List<OrderItem> items = orderItemRepository.findByOrderId(o.getId());
+            totalItems += items.size();
+            String storeName = o.getStore() != null ? o.getStore().getStoreName() : "";
+            for (OrderItem item : items) {
+                itemSummaries.add(storeName.isBlank()
+                        ? item.getProductName()
+                        : item.getProductName() + " (" + storeName + ")");
+            }
+        }
+
+        List<String> restoredBenefits = new ArrayList<>();
+        restoredBenefits.add("Tồn kho Flash Sale đã được hoàn trả về hệ thống.");
+        boolean hasVoucher = orders.stream().anyMatch(o -> o.getVoucher() != null);
+        if (hasVoucher) {
+            restoredBenefits.add("Mã giảm giá đã được hoàn lại vào tài khoản của bạn.");
+        }
+
+        return com.b2c.flash_sale_b2c_UTC2.order.dto.OrderExpiredDetailResponse.builder()
+                .orderCodes(orders.stream().map(Order::getOrderCode).toList())
+                .cartItemCount(totalItems)
+                .cartItemSummary(String.join(", ", itemSummaries))
+                .restoredBenefits(restoredBenefits)
+                .expiredAt(first.getExpiresAt() != null ? first.getExpiresAt() : Instant.now())
+                .holdDurationMinutes(15)
+                .build();
+    }
+
+    private List<Order> loadOwnedOrdersByCsv(Long buyerId, String orderCode) {
+        if (orderCode == null || orderCode.isBlank()) {
+            throw new BusinessException(OrderErrorCode.ORDER_NOT_FOUND);
+        }
+        List<String> codes = Arrays.stream(orderCode.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .distinct()
+                .toList();
+        if (codes.isEmpty()) {
+            throw new BusinessException(OrderErrorCode.ORDER_NOT_FOUND);
+        }
+        List<Order> orders = new ArrayList<>();
+        for (String code : codes) {
+            Order order = orderRepository.findByOrderCode(code)
+                    .orElseThrow(() -> new BusinessException(OrderErrorCode.ORDER_NOT_FOUND));
+            if (!order.getBuyer().getId().equals(buyerId)) {
+                throw new BusinessException(OrderErrorCode.ORDER_ACCESS_DENIED);
+            }
+            orders.add(order);
+        }
+        return orders;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderResponse> getBuyerOrdersByCodes(Long buyerId, String codes) {
+        List<Order> orders = loadOwnedOrdersByCsv(buyerId, codes);
+        return orders.stream()
+                .map(o -> getBuyerOrderDetail(buyerId, o.getId()))
+                .toList();
+    }
 }
