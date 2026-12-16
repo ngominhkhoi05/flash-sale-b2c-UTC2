@@ -10,8 +10,8 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
-import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -25,7 +25,8 @@ import java.time.Instant;
  * Entity đại diện cho bảng voucher_usages (Lịch sử sử dụng Voucher).
  */
 @Entity
-@Table(name = "voucher_usages")
+@Table(name = "voucher_usages",
+        uniqueConstraints = @UniqueConstraint(name = "uk_voucher_usages_order_voucher", columnNames = {"order_id", "voucher_id"}))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -45,8 +46,13 @@ public class VoucherUsage {
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
 
-    @OneToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "order_id", nullable = false, unique = true)
+    /**
+     * Đơn hàng gắn với lượt dùng. Một đơn có thể có tối đa 1 voucher shop + 1 voucher sàn
+     * (UNIQUE(order_id, voucher_id)). Voucher sàn chỉ ghi 1 bản ghi cho cả lần checkout,
+     * gắn vào 1 đơn "neo" trong nhóm checkout.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "order_id", nullable = false)
     private Order order;
 
     @Column(name = "discount_amount", nullable = false, precision = 15, scale = 2)

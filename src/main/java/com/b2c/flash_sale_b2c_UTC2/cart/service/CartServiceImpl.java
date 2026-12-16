@@ -1,5 +1,6 @@
 package com.b2c.flash_sale_b2c_UTC2.cart.service;
 
+import com.b2c.flash_sale_b2c_UTC2.config.CheckoutProperties;
 import com.b2c.flash_sale_b2c_UTC2.cart.dto.AddToCartRequest;
 import com.b2c.flash_sale_b2c_UTC2.cart.dto.CartItemResponse;
 import com.b2c.flash_sale_b2c_UTC2.cart.dto.CartResponse;
@@ -44,6 +45,7 @@ public class CartServiceImpl implements CartService {
     private final ProductVariantRepository productVariantRepository;
     private final UserRepository userRepository;
     private final ImageService imageService;
+    private final CheckoutProperties checkoutProperties;
 
     @Override
     @Transactional
@@ -241,6 +243,8 @@ public class CartServiceImpl implements CartService {
 
         BigDecimal totalShippingFee = BigDecimal.ZERO;
         for (CartStoreGroupResponse g : storeGroupMap.values()) {
+            // Cùng quy tắc với OrderServiceImpl.createOrders để số FE hiển thị == số BE thu
+            g.setShippingFee(checkoutProperties.shippingFeeFor(g.getStoreSubtotal()));
             if (g.getShippingFee() != null) {
                 totalShippingFee = totalShippingFee.add(g.getShippingFee());
             }
@@ -256,6 +260,7 @@ public class CartServiceImpl implements CartService {
                 .totalShippingFee(totalShippingFee)
                 .totalAmount(totalAmount)
                 .grandTotal(grandTotal)
+                .vibeCareFeePerOrder(checkoutProperties.vibeCareFee())
                 .build();
     }
 }

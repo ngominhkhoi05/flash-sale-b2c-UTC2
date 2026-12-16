@@ -5,6 +5,7 @@ import com.b2c.flash_sale_b2c_UTC2.cart.repository.CartItemRepository;
 import com.b2c.flash_sale_b2c_UTC2.cart.repository.CartRepository;
 import com.b2c.flash_sale_b2c_UTC2.common.api.PageResponse;
 import com.b2c.flash_sale_b2c_UTC2.common.exception.BusinessException;
+import com.b2c.flash_sale_b2c_UTC2.config.CheckoutProperties;
 import com.b2c.flash_sale_b2c_UTC2.flashsale.realtime.FlashSaleWsBroadcaster;
 import com.b2c.flash_sale_b2c_UTC2.image.enums.ImageOwnerType;
 import com.b2c.flash_sale_b2c_UTC2.image.service.ImageService;
@@ -37,6 +38,7 @@ import com.b2c.flash_sale_b2c_UTC2.user.repository.AddressRepository;
 import com.b2c.flash_sale_b2c_UTC2.user.repository.UserRepository;
 import com.b2c.flash_sale_b2c_UTC2.voucher.entity.Voucher;
 import com.b2c.flash_sale_b2c_UTC2.voucher.entity.VoucherUsage;
+import com.b2c.flash_sale_b2c_UTC2.voucher.exception.VoucherErrorCode;
 import com.b2c.flash_sale_b2c_UTC2.voucher.repository.VoucherRepository;
 import com.b2c.flash_sale_b2c_UTC2.voucher.repository.VoucherUsageRepository;
 import com.b2c.flash_sale_b2c_UTC2.voucher.service.VoucherService;
@@ -82,6 +84,7 @@ public class OrderServiceImpl implements OrderService {
     private final CartItemRepository cartItemRepository;
     private final ImageService imageService;
     private final OrderMapper orderMapper;
+    private final CheckoutProperties checkoutProperties;
 
     // WebSocket broadcaster — optional, gracefully no-op if null (e.g. in tests)
     private final FlashSaleWsBroadcaster wsBroadcaster;
@@ -89,6 +92,8 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public List<OrderResponse> createOrders(Long buyerId, CreateOrderRequest request) {
+        String paymentMethod = normalizePaymentMethod(request.getPaymentMethod());
+
         User buyer = userRepository.findById(buyerId)
                 .orElseThrow(() -> new BusinessException(UserErrorCode.USER_NOT_FOUND));
 
@@ -105,153 +110,281 @@ public class OrderServiceImpl implements OrderService {
         String shippingAddressText = String.format("%s, %s, %s, %s",
                 address.getDetailAddress(), address.getWard(), address.getDistrict(), address.getProvince());
 
-        List<OrderResponse> createdOrders = new ArrayList<>();
         Cart buyerCart = cartRepository.findByUserId(buyerId).orElse(null);
+        String checkoutCode = "CHK-" + System.currentTimeMillis() + "-"
+                + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
 
-        // 2. Tách đơn theo từng Gian hàng (Order Splitting)
+        // 2. Tách đơn theo từng Gian hàng (Order Splitting): trừ kho, snapshot item, áp voucher shop
+        List<StoreOrderDraft> drafts = new ArrayList<>();
         for (CheckoutStoreOrderRequest storeRequest : request.getStoreOrders()) {
-            Store store = storeRepository.findById(storeRequest.getStoreId())
-                    .orElseThrow(() -> new BusinessException(StoreErrorCode.STORE_NOT_FOUND));
+            drafts.add(buildStoreOrderDraft(buyerId, storeRequest, buyerCart));
+        }
 
-            if (!"APPROVED".equalsIgnoreCase(store.getStatus())) {
-                throw new BusinessException(OrderErrorCode.STORE_NOT_APPROVED);
+        // 3. Voucher sàn: tính trên Σ base_i, phân bổ theo tỉ lệ base_i, +1 lượt dùng cho cả lần checkout
+        Voucher platformVoucher = null;
+        List<BigDecimal> platformShares = drafts.stream().map(d -> BigDecimal.ZERO).toList();
+        BigDecimal platformDiscount = BigDecimal.ZERO;
+
+        if (request.getPlatformVoucherCode() != null && !request.getPlatformVoucherCode().isBlank()) {
+            List<BigDecimal> bases = drafts.stream().map(StoreOrderDraft::baseAmount).toList();
+            BigDecimal checkoutBase = bases.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+
+            Voucher voucher = voucherService.validatePlatformVoucherForCheckout(
+                    request.getPlatformVoucherCode(), buyerId, checkoutBase);
+            platformDiscount = voucherService.calculateDiscountAmount(voucher, checkoutBase);
+
+            if (platformDiscount.signum() > 0) {
+                platformVoucher = voucher;
+                platformShares = allocateProportionally(platformDiscount, bases);
+                platformVoucher.setUsedQuantity(platformVoucher.getUsedQuantity() + 1);
+                voucherRepository.save(platformVoucher);
             }
+        }
 
-            if (storeRequest.getItems() == null || storeRequest.getItems().isEmpty()) {
-                throw new BusinessException(OrderErrorCode.EMPTY_ORDER_ITEMS);
-            }
+        // 4. Lưu từng đơn shop
+        List<Order> savedOrders = new ArrayList<>();
+        List<List<OrderItem>> savedItems = new ArrayList<>();
+        boolean isCod = "COD".equals(paymentMethod);
+        Instant now = Instant.now();
 
-            BigDecimal subtotalAmount = BigDecimal.ZERO;
-            List<OrderItem> orderItemsToSave = new ArrayList<>();
+        for (int i = 0; i < drafts.size(); i++) {
+            StoreOrderDraft draft = drafts.get(i);
+            Store store = draft.store();
+            BigDecimal platformShare = platformShares.get(i);
 
-            // Deduct base stock & create OrderItems snapshots
-            for (CheckoutItemRequest itemReq : storeRequest.getItems()) {
-                ProductVariant variant = productVariantRepository.findById(itemReq.getVariantId())
-                        .orElseThrow(() -> new BusinessException(OrderErrorCode.INSUFFICIENT_VARIANT_STOCK));
+            BigDecimal shippingFee = checkoutProperties.shippingFeeFor(draft.subtotalAmount());
+            BigDecimal vibeCareFee = Boolean.TRUE.equals(draft.request().getVibeCare())
+                    ? checkoutProperties.vibeCareFee() : BigDecimal.ZERO;
 
-                if (variant.getStockQuantity() < itemReq.getQuantity()) {
-                    throw new BusinessException(OrderErrorCode.INSUFFICIENT_VARIANT_STOCK);
-                }
+            BigDecimal goodsAmount = draft.baseAmount().subtract(platformShare).max(BigDecimal.ZERO);
+            BigDecimal totalAmount = goodsAmount.add(shippingFee).add(vibeCareFee);
 
-                // Trừ tồn kho gốc
-                variant.setStockQuantity(variant.getStockQuantity() - itemReq.getQuantity());
-                productVariantRepository.save(variant);
-
-                BigDecimal price = variant.getOriginalPrice();
-                BigDecimal itemSubtotal = price.multiply(BigDecimal.valueOf(itemReq.getQuantity()));
-                subtotalAmount = subtotalAmount.add(itemSubtotal);
-
-                OrderItem orderItem = OrderItem.builder()
-                        .variant(variant)
-                        .productName(variant.getProduct().getName())
-                        .variantName(variant.getVariantName())
-                        .priceAtPurchase(price)
-                        .quantity(itemReq.getQuantity())
-                        .build();
-
-                orderItemsToSave.add(orderItem);
-
-                // Clear from buyer's cart
-                if (buyerCart != null) {
-                    cartItemRepository.findByCartIdAndVariantId(buyerCart.getId(), variant.getId())
-                            .ifPresent(cartItemRepository::delete);
-                }
-            }
-
-            // Apply Voucher nếu có
-            Voucher voucher = null;
-            BigDecimal voucherDiscountAmount = BigDecimal.ZERO;
-
-            if (storeRequest.getVoucherCode() != null && !storeRequest.getVoucherCode().isBlank()) {
-                voucher = voucherService.validateVoucherForOrder(
-                        storeRequest.getVoucherCode(), buyerId, store.getId(), subtotalAmount);
-                voucherDiscountAmount = voucherService.calculateDiscountAmount(voucher, subtotalAmount);
-
-                voucher.setUsedQuantity(voucher.getUsedQuantity() + 1);
-                voucherRepository.save(voucher);
-            }
-
-            BigDecimal totalAmount = subtotalAmount.subtract(voucherDiscountAmount).max(BigDecimal.ZERO);
             BigDecimal commissionRate = store.getDefaultCommissionRate() != null ?
                     store.getDefaultCommissionRate() : new BigDecimal("0.0500");
 
-            BigDecimal platformFee = totalAmount.multiply(commissionRate).setScale(2, RoundingMode.HALF_UP);
-            BigDecimal sellerAmount = totalAmount.subtract(platformFee);
+            // Sàn chịu voucher sàn + thu VibeCare; shop nhận (base − hoa hồng) + phí ship
+            BigDecimal commission = draft.baseAmount().multiply(commissionRate).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal sellerAmount = draft.baseAmount().subtract(commission).add(shippingFee);
+            BigDecimal platformFee = totalAmount.subtract(sellerAmount);
 
             String orderCode = "ORD-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
 
             Order order = Order.builder()
                     .orderCode(orderCode)
+                    .checkoutCode(checkoutCode)
                     .buyer(buyer)
                     .store(store)
-                    .voucher(voucher)
+                    .voucher(draft.shopVoucher())
+                    .platformVoucher(platformVoucher)
                     .shippingAddress(address)
                     .recipientName(recipientName)
                     .recipientPhone(recipientPhone)
                     .shippingAddressText(shippingAddressText)
-                    .subtotalAmount(subtotalAmount)
-                    .voucherDiscountAmount(voucherDiscountAmount)
+                    .subtotalAmount(draft.subtotalAmount())
+                    .voucherDiscountAmount(draft.shopDiscountAmount())
+                    .platformVoucherDiscountAmount(platformShare)
+                    .shippingFee(shippingFee)
+                    .vibeCareFeeAmount(vibeCareFee)
+                    .buyerNote(normalizeBuyerNote(draft.request().getBuyerNote()))
                     .totalAmount(totalAmount)
                     .commissionRate(commissionRate)
                     .platformFee(platformFee)
                     .sellerAmount(sellerAmount)
                     .status("PENDING_PAYMENT")
-                    .expiresAt(Instant.now().plusSeconds(300)) // TTL 300s reservation
-                    .createdAt(Instant.now())
-                    .updatedAt(Instant.now())
+                    // COD không giữ chỗ có thời hạn; ZaloPay giữ chỗ 300s
+                    .expiresAt(isCod ? null : now.plusSeconds(300))
+                    .createdAt(now)
+                    .updatedAt(now)
                     .build();
 
             order = orderRepository.save(order);
 
-            // Save order items & associate with order
-            for (OrderItem orderItem : orderItemsToSave) {
+            for (OrderItem orderItem : draft.items()) {
                 orderItem.setOrder(order);
                 orderItemRepository.save(orderItem);
             }
 
-            // Save voucher usage record if applicable
-            if (voucher != null) {
-                VoucherUsage usage = VoucherUsage.builder()
-                        .voucher(voucher)
+            if (draft.shopVoucher() != null) {
+                voucherUsageRepository.save(VoucherUsage.builder()
+                        .voucher(draft.shopVoucher())
                         .user(buyer)
                         .order(order)
-                        .discountAmount(voucherDiscountAmount)
-                        .usedAt(Instant.now())
-                        .build();
-                voucherUsageRepository.save(usage);
+                        .discountAmount(draft.shopDiscountAmount())
+                        .usedAt(now)
+                        .build());
             }
 
-            OrderResponse response = orderMapper.toResponse(order);
-            List<OrderItemResponse> itemResponses = enrichItemResponses(orderItemsToSave);
-            response.setItems(itemResponses);
+            savedOrders.add(order);
+            savedItems.add(draft.items());
+        }
 
-            if ("ZALOPAY".equalsIgnoreCase(request.getPaymentMethod()) && paymentService != null) {
+        // Voucher sàn: 1 bản ghi usage cho cả lần checkout, neo vào đơn đầu tiên của nhóm
+        if (platformVoucher != null && !savedOrders.isEmpty()) {
+            voucherUsageRepository.save(VoucherUsage.builder()
+                    .voucher(platformVoucher)
+                    .user(buyer)
+                    .order(savedOrders.get(0))
+                    .discountAmount(platformDiscount)
+                    .usedAt(now)
+                    .build());
+        }
+
+        // 5. Thanh toán: COD xác nhận ngay trong cùng transaction (tránh đơn A CONFIRMED, đơn B timeout)
+        List<OrderResponse> createdOrders = new ArrayList<>();
+        for (int i = 0; i < savedOrders.size(); i++) {
+            Order order = savedOrders.get(i);
+
+            PaymentResponse paymentResp = null;
+            if (isCod) {
+                paymentResp = paymentService.confirmCodPayment(buyerId, order.getId());
+                order.setStatus("CONFIRMED");
+            } else {
                 try {
-                    PaymentResponse paymentResp = paymentService.createZaloPayPayment(buyerId, order.getId());
-                    response.setPaymentMethod("ZALOPAY");
-                    response.setPaymentStatus(paymentResp.getStatus());
-                    response.setPaymentUrl(paymentResp.getPaymentUrl());
-                    response.setQrCodeUrl(paymentResp.getQrCodeUrl());
+                    paymentResp = paymentService.createZaloPayPayment(buyerId, order.getId());
                 } catch (Exception e) {
                     log.warn("Auto-create ZaloPay payment failed during createOrders for orderId={}: {}",
                             order.getId(), e.getMessage());
-                    response.setPaymentMethod("ZALOPAY");
-                    response.setPaymentStatus("PENDING");
                 }
-            } else if ("COD".equalsIgnoreCase(request.getPaymentMethod())) {
-                response.setPaymentMethod("COD");
-                response.setPaymentStatus("PENDING");
+            }
+
+            OrderResponse response = orderMapper.toResponse(order);
+            response.setItems(enrichItemResponses(savedItems.get(i)));
+            response.setPaymentMethod(paymentMethod);
+            response.setPaymentStatus(paymentResp != null && paymentResp.getStatus() != null
+                    ? paymentResp.getStatus() : "PENDING");
+            if (paymentResp != null) {
+                response.setPaymentUrl(paymentResp.getPaymentUrl());
+                response.setQrCodeUrl(paymentResp.getQrCodeUrl());
             }
 
             createdOrders.add(response);
-            log.info("Tạo thành công đơn hàng orderCode={} cho storeId={}", orderCode, store.getId());
+            log.info("Tạo thành công đơn hàng orderCode={} (checkoutCode={}) cho storeId={}, paymentMethod={}",
+                    order.getOrderCode(), checkoutCode, order.getStore().getId(), paymentMethod);
 
             if (wsBroadcaster != null) {
-                wsBroadcaster.broadcastNewOrderToStore(store.getId(), response);
+                wsBroadcaster.broadcastNewOrderToStore(order.getStore().getId(), response);
             }
         }
 
         return createdOrders;
+    }
+
+    /** Dữ liệu trung gian của một đơn shop trước khi lưu (đã trừ kho, đã áp voucher shop). */
+    private record StoreOrderDraft(
+            CheckoutStoreOrderRequest request,
+            Store store,
+            List<OrderItem> items,
+            BigDecimal subtotalAmount,
+            Voucher shopVoucher,
+            BigDecimal shopDiscountAmount) {
+
+        /** base_i = subtotal_i − giảm voucher shop_i. */
+        BigDecimal baseAmount() {
+            return subtotalAmount.subtract(shopDiscountAmount).max(BigDecimal.ZERO);
+        }
+    }
+
+    private StoreOrderDraft buildStoreOrderDraft(Long buyerId, CheckoutStoreOrderRequest storeRequest, Cart buyerCart) {
+        Store store = storeRepository.findById(storeRequest.getStoreId())
+                .orElseThrow(() -> new BusinessException(StoreErrorCode.STORE_NOT_FOUND));
+
+        if (!"APPROVED".equalsIgnoreCase(store.getStatus())) {
+            throw new BusinessException(OrderErrorCode.STORE_NOT_APPROVED);
+        }
+
+        if (storeRequest.getItems() == null || storeRequest.getItems().isEmpty()) {
+            throw new BusinessException(OrderErrorCode.EMPTY_ORDER_ITEMS);
+        }
+
+        BigDecimal subtotalAmount = BigDecimal.ZERO;
+        List<OrderItem> orderItems = new ArrayList<>();
+
+        // Deduct base stock & create OrderItems snapshots
+        for (CheckoutItemRequest itemReq : storeRequest.getItems()) {
+            ProductVariant variant = productVariantRepository.findById(itemReq.getVariantId())
+                    .orElseThrow(() -> new BusinessException(OrderErrorCode.INSUFFICIENT_VARIANT_STOCK));
+
+            if (variant.getStockQuantity() < itemReq.getQuantity()) {
+                throw new BusinessException(OrderErrorCode.INSUFFICIENT_VARIANT_STOCK);
+            }
+
+            // Trừ tồn kho gốc
+            variant.setStockQuantity(variant.getStockQuantity() - itemReq.getQuantity());
+            productVariantRepository.save(variant);
+
+            BigDecimal price = variant.getOriginalPrice();
+            subtotalAmount = subtotalAmount.add(price.multiply(BigDecimal.valueOf(itemReq.getQuantity())));
+
+            orderItems.add(OrderItem.builder()
+                    .variant(variant)
+                    .productName(variant.getProduct().getName())
+                    .variantName(variant.getVariantName())
+                    .priceAtPurchase(price)
+                    .quantity(itemReq.getQuantity())
+                    .build());
+
+            // Clear from buyer's cart
+            if (buyerCart != null) {
+                cartItemRepository.findByCartIdAndVariantId(buyerCart.getId(), variant.getId())
+                        .ifPresent(cartItemRepository::delete);
+            }
+        }
+
+        // Apply voucher shop nếu có
+        Voucher voucher = null;
+        BigDecimal voucherDiscountAmount = BigDecimal.ZERO;
+
+        if (storeRequest.getVoucherCode() != null && !storeRequest.getVoucherCode().isBlank()) {
+            voucher = voucherService.validateVoucherForOrder(
+                    storeRequest.getVoucherCode(), buyerId, store.getId(), subtotalAmount);
+            if (voucher.getStore() == null) {
+                // Voucher sàn phải đi qua platformVoucherCode (tránh +N lượt dùng khi gửi cho nhiều shop)
+                throw new BusinessException(VoucherErrorCode.VOUCHER_NOT_STORE);
+            }
+            voucherDiscountAmount = voucherService.calculateDiscountAmount(voucher, subtotalAmount);
+
+            voucher.setUsedQuantity(voucher.getUsedQuantity() + 1);
+            voucherRepository.save(voucher);
+        }
+
+        return new StoreOrderDraft(storeRequest, store, orderItems, subtotalAmount, voucher, voucherDiscountAmount);
+    }
+
+    /**
+     * Phân bổ {@code total} theo tỉ lệ {@code weights}, làm tròn xuống đến đồng; phần dư dồn vào phần tử cuối
+     * để Σ kết quả == total.
+     */
+    static List<BigDecimal> allocateProportionally(BigDecimal total, List<BigDecimal> weights) {
+        List<BigDecimal> result = new ArrayList<>(weights.size());
+        BigDecimal sumWeights = weights.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (weights.isEmpty() || total == null || total.signum() <= 0 || sumWeights.signum() <= 0) {
+            weights.forEach(w -> result.add(BigDecimal.ZERO));
+            return result;
+        }
+
+        BigDecimal allocated = BigDecimal.ZERO;
+        for (int i = 0; i < weights.size() - 1; i++) {
+            BigDecimal share = total.multiply(weights.get(i)).divide(sumWeights, 0, RoundingMode.DOWN);
+            result.add(share);
+            allocated = allocated.add(share);
+        }
+        result.add(total.subtract(allocated));
+        return result;
+    }
+
+    private String normalizePaymentMethod(String paymentMethod) {
+        String method = paymentMethod == null ? "" : paymentMethod.trim().toUpperCase();
+        if (!"ZALOPAY".equals(method) && !"COD".equals(method)) {
+            throw new BusinessException(OrderErrorCode.INVALID_PAYMENT_METHOD);
+        }
+        return method;
+    }
+
+    private String normalizeBuyerNote(String buyerNote) {
+        if (buyerNote == null || buyerNote.isBlank()) {
+            return null;
+        }
+        return buyerNote.trim();
     }
 
     @Override

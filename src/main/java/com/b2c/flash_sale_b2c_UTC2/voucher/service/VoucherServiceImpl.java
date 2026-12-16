@@ -1,6 +1,8 @@
 package com.b2c.flash_sale_b2c_UTC2.voucher.service;
 
 import com.b2c.flash_sale_b2c_UTC2.common.exception.BusinessException;
+import com.b2c.flash_sale_b2c_UTC2.order.entity.Order;
+import com.b2c.flash_sale_b2c_UTC2.order.repository.OrderRepository;
 import com.b2c.flash_sale_b2c_UTC2.store.entity.Store;
 import com.b2c.flash_sale_b2c_UTC2.store.exception.StoreErrorCode;
 import com.b2c.flash_sale_b2c_UTC2.store.repository.StoreRepository;
@@ -51,6 +53,7 @@ public class VoucherServiceImpl implements VoucherService {
     private final UserRepository userRepository;
     private final StoreRepository storeRepository;
     private final VoucherMapper voucherMapper;
+    private final OrderRepository orderRepository;
 
     @Override
     @Transactional
@@ -222,8 +225,23 @@ public class VoucherServiceImpl implements VoucherService {
             return;
         }
 
-        voucherUsageRepository.findByOrderId(orderId).ifPresent(usage -> {
+        for (VoucherUsage usage : voucherUsageRepository.findAllByOrderId(orderId)) {
             Voucher voucher = usage.getVoucher();
+
+            // Voucher sàn dùng chung cho cả nhóm checkout: còn đơn chưa huỷ -> chuyển neo, không hoàn lượt
+            if (voucher != null && voucher.getStore() == null && usage.getOrder() != null
+                    && usage.getOrder().getCheckoutCode() != null) {
+                List<Order> activeSiblings = orderRepository.findActiveCheckoutSiblingsWithPlatformVoucher(
+                        usage.getOrder().getCheckoutCode(), voucher.getId(), orderId);
+                if (!activeSiblings.isEmpty()) {
+                    usage.setOrder(activeSiblings.get(0));
+                    voucherUsageRepository.save(usage);
+                    log.info("Chuyển lượt dùng voucher sàn id={} từ orderId={} sang orderId={} (nhóm checkout còn đơn hiệu lực)",
+                            voucher.getId(), orderId, activeSiblings.get(0).getId());
+                    continue;
+                }
+            }
+
             if (voucher != null) {
                 int currentUsed = voucher.getUsedQuantity() != null ? voucher.getUsedQuantity() : 1;
                 int newUsed = Math.max(0, currentUsed - 1);
@@ -234,7 +252,18 @@ public class VoucherServiceImpl implements VoucherService {
             }
             voucherUsageRepository.delete(usage);
             log.info("Đã xóa bản ghi voucher_usages liên kết với orderId={}", orderId);
-        });
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Voucher validatePlatformVoucherForCheckout(String voucherCode, Long userId, BigDecimal checkoutBaseAmount) {
+        Voucher voucher = voucherRepository.findByCode(voucherCode.trim().toUpperCase())
+                .orElseThrow(() -> new BusinessException(VoucherErrorCode.VOUCHER_NOT_FOUND));
+        if (voucher.getStore() != null) {
+            throw new BusinessException(VoucherErrorCode.VOUCHER_NOT_PLATFORM);
+        }
+        return validateVoucherForOrder(voucherCode, userId, null, checkoutBaseAmount);
     }
 
     @Override
