@@ -65,6 +65,11 @@ cloudinary:
 jwt:
   secret: 037f7fe6a78573fa5da54a56894babbc65a04cd73beb0fd7e37891658ffe668d65ae4ab65d3f74a7f60b0b98773307c1d8f870c21d33f4c82af0be34d7c11a7e
 
+# --- Auth: cho phep refresh khi Redis tat o local dev (KHONG bat o moi truong khac) ---
+auth:
+  refresh:
+    redis-fail-open: true
+
 # --- ZaloPay Open API v2 (Payment Module - sandbox placeholder) ---
 # TODO: Dang ky merchant ZaloPay sandbox tai https://docs.zalopay.vn/v2/general/overview.html
 # Hoac dat env var ZALOPAY_APP_ID, ZALOPAY_KEY1, ZALOPAY_KEY2, ZALOPAY_CALLBACK_URL khi run app.

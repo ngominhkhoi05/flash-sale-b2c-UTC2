@@ -76,6 +76,13 @@ jwt:
   expiration-ms: ${JWT_EXPIRATION_MS:3600000} # 1 giờ
   refresh-expiration-ms: ${JWT_REFRESH_EXPIRATION_MS:604800000} # 7 ngày
 
+# --- Auth: hanh vi khi Redis loi luc kiem tra whitelist refresh token ---
+# false (mac dinh, fail-closed): tu choi refresh voi 401 AUTH_401_REFRESH_TOKEN.
+# true (fail-open): van cap token moi -> CHI bat o profile local.
+auth:
+  refresh:
+    redis-fail-open: ${AUTH_REFRESH_REDIS_FAIL_OPEN:false}
+
 # --- Cloudinary (Lưu trữ ảnh đa đối tượng - Image Module) ---
 cloudinary:
   cloud-name: ${CLOUDINARY_CLOUD_NAME:}

@@ -13,10 +13,10 @@ globs: src/main/java/com/b2c/flash_sale_b2c_UTC2/{auth,user,store}/**/controller
 |---|---|---|---|
 | POST | `/api/v1/auth/register` | Công khai | Đăng ký tài khoản khách hàng mới |
 | POST | `/api/v1/auth/login` | Công khai | Đăng nhập bằng tài khoản và mật khẩu |
-| POST | `/api/v1/auth/refresh` | Công khai | Cấp lại Access Token mới từ Refresh Token |
-| POST | `/api/v1/auth/logout` | Đã xác thực | Đăng xuất, hủy bỏ phiên làm việc |
-| GET  | `/api/v1/auth/oauth2/google/url` | Công khai | Lấy đường dẫn URL chuyển hướng đăng nhập Google |
-| POST | `/api/v1/auth/oauth2/google/callback` | Công khai | Tiếp nhận mã ủy quyền từ Google OAuth2 và xử lý đăng nhập |
+| POST | `/api/v1/auth/refresh-token` | Công khai | Cấp lại cặp Access Token + Refresh Token mới (rotation nguyên tử: mỗi Refresh Token chỉ đổi được đúng 1 lần) |
+| POST | `/api/v1/auth/logout` | Công khai | Đăng xuất, thu hồi Refresh Token gửi trong body (Access Token vẫn còn hiệu lực tới khi hết hạn) |
+| GET  | `/api/v1/auth/google/url` | Công khai | Lấy đường dẫn URL chuyển hướng đăng nhập Google |
+| POST | `/api/v1/auth/google` | Công khai | Tiếp nhận mã ủy quyền từ Google OAuth2 và xử lý đăng nhập |
 
 ## Module Người dùng (User) - `/api/v1/users`
 

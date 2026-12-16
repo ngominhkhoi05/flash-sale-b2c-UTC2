@@ -260,7 +260,7 @@ class AuthServiceTest {
         when(jwtService.extractUsername("valid_refresh_token")).thenReturn("test@example.com");
         when(jwtService.extractUserId("valid_refresh_token")).thenReturn(1L);
         when(jwtService.extractJti("valid_refresh_token")).thenReturn("old-jti-uuid");
-        when(stringRedisTemplate.hasKey("auth:refresh:1:old-jti-uuid")).thenReturn(true);
+        when(stringRedisTemplate.delete("auth:refresh:1:old-jti-uuid")).thenReturn(true);
 
         UserDetails userDetails = new org.springframework.security.core.userdetails.User(
                 "test@example.com", "encoded_pwd", Collections.emptyList());
@@ -281,6 +281,7 @@ class AuthServiceTest {
         assertEquals("new_refresh_token", response.getRefreshToken());
         // Kiểm tra xóa token cũ trong Redis
         verify(stringRedisTemplate).delete("auth:refresh:1:old-jti-uuid");
+        verify(setOperations).remove("auth:user_tokens:1", "old-jti-uuid");
         // Kiểm tra lưu token mới trong Redis
         verify(valueOperations).set(startsWith("auth:refresh:1:"), eq("VALID"), anyLong(), any());
     }
@@ -295,11 +296,100 @@ class AuthServiceTest {
         when(jwtService.extractUsername("revoked_refresh_token")).thenReturn("test@example.com");
         when(jwtService.extractUserId("revoked_refresh_token")).thenReturn(1L);
         when(jwtService.extractJti("revoked_refresh_token")).thenReturn("stolen-jti-uuid");
-        when(stringRedisTemplate.hasKey("auth:refresh:1:stolen-jti-uuid")).thenReturn(false);
+        when(stringRedisTemplate.delete("auth:refresh:1:stolen-jti-uuid")).thenReturn(false);
 
         BusinessException exception = assertThrows(BusinessException.class, () -> authService.refreshToken(request));
         assertEquals(AuthErrorCode.INVALID_REFRESH_TOKEN.getCode(), exception.getErrorCode().getCode());
-        verify(stringRedisTemplate, never()).delete(anyString());
+        verify(userDetailsService, never()).loadUserByUsername(anyString());
+        verify(valueOperations, never()).set(anyString(), anyString(), anyLong(), any());
+    }
+
+    private UserDetails stubValidRefreshToken(String token, String jti) {
+        lenient().when(jwtService.extractTokenType(token)).thenReturn("REFRESH");
+        lenient().when(jwtService.isTokenExpired(token)).thenReturn(false);
+        lenient().when(jwtService.extractUsername(token)).thenReturn("test@example.com");
+        lenient().when(jwtService.extractUserId(token)).thenReturn(1L);
+        lenient().when(jwtService.extractJti(token)).thenReturn(jti);
+
+        UserDetails userDetails = new org.springframework.security.core.userdetails.User(
+                "test@example.com", "encoded_pwd", Collections.emptyList());
+        lenient().when(userDetailsService.loadUserByUsername("test@example.com")).thenReturn(userDetails);
+        lenient().when(jwtService.isTokenValid(token, userDetails)).thenReturn(true);
+        lenient().when(userRepository.findByEmail("test@example.com")).thenReturn(Optional.of(sampleUser));
+        lenient().when(jwtService.generateAccessToken(userDetails)).thenReturn("new_access_token");
+        lenient().when(jwtService.generateRefreshToken(eq(userDetails), eq(1L), anyString())).thenReturn("new_refresh_token");
+        lenient().when(jwtProperties.getExpirationMs()).thenReturn(3600000L);
+        lenient().when(jwtProperties.getRefreshExpirationMs()).thenReturn(604800000L);
+        return userDetails;
+    }
+
+    @Test
+    @DisplayName("BE-7: Nhiều request refresh đồng thời cùng 1 token -> đúng 1 thành công, còn lại 401")
+    void refreshToken_ConcurrentSameToken_OnlyOneSucceeds() throws Exception {
+        String token = "race_refresh_token";
+        stubValidRefreshToken(token, "race-jti");
+        // Mô phỏng ngữ nghĩa DEL nguyên tử của Redis: chỉ lần xoá đầu tiên trả về true.
+        java.util.concurrent.atomic.AtomicBoolean keyPresent = new java.util.concurrent.atomic.AtomicBoolean(true);
+        when(stringRedisTemplate.delete("auth:refresh:1:race-jti"))
+                .thenAnswer(inv -> keyPresent.compareAndSet(true, false));
+
+        int threads = 3;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger success = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger rejected = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            futures.add(pool.submit(() -> {
+                start.await();
+                try {
+                    authService.refreshToken(new RefreshTokenRequest(token));
+                    success.incrementAndGet();
+                } catch (BusinessException ex) {
+                    assertEquals(AuthErrorCode.INVALID_REFRESH_TOKEN.getCode(), ex.getErrorCode().getCode());
+                    rejected.incrementAndGet();
+                }
+                return null;
+            }));
+        }
+        start.countDown();
+        for (java.util.concurrent.Future<?> f : futures) {
+            f.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        pool.shutdown();
+
+        assertEquals(1, success.get());
+        assertEquals(threads - 1, rejected.get());
+        verify(valueOperations, times(1)).set(startsWith("auth:refresh:1:"), eq("VALID"), anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("BE-8: Redis lỗi khi kiểm tra whitelist -> fail-closed, từ chối refresh (mặc định)")
+    void refreshToken_ShouldReject_WhenRedisDown_AndFailOpenDisabled() {
+        String token = "refresh_when_redis_down";
+        stubValidRefreshToken(token, "jti-redis-down");
+        when(stringRedisTemplate.delete("auth:refresh:1:jti-redis-down"))
+                .thenThrow(new org.springframework.data.redis.RedisConnectionFailureException("Redis down"));
+
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> authService.refreshToken(new RefreshTokenRequest(token)));
+        assertEquals(AuthErrorCode.INVALID_REFRESH_TOKEN.getCode(), exception.getErrorCode().getCode());
+        verify(jwtService, never()).generateAccessToken(any());
+    }
+
+    @Test
+    @DisplayName("BE-8: Redis lỗi + bật auth.refresh.redis-fail-open (local) -> vẫn cấp token mới")
+    void refreshToken_ShouldSucceed_WhenRedisDown_AndFailOpenEnabled() {
+        org.springframework.test.util.ReflectionTestUtils.setField(authService, "refreshRedisFailOpen", true);
+        String token = "refresh_fail_open";
+        stubValidRefreshToken(token, "jti-fail-open");
+        when(stringRedisTemplate.delete("auth:refresh:1:jti-fail-open"))
+                .thenThrow(new org.springframework.data.redis.RedisConnectionFailureException("Redis down"));
+
+        AuthResponse response = authService.refreshToken(new RefreshTokenRequest(token));
+
+        assertEquals("new_access_token", response.getAccessToken());
+        assertEquals("new_refresh_token", response.getRefreshToken());
     }
 
     @Test
