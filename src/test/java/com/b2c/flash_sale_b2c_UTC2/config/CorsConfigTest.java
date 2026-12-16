@@ -69,6 +69,8 @@ class CorsConfigTest {
             "JWT bearer token can authorization header");
         assertTrue(headers.contains("x-idempotency-key"),
             "Idempotency-Key wrapper can header nay");
+        assertTrue(headers.contains("idempotency-key"),
+            "Controller doc header Idempotency-Key (reserve, checkout) - thieu se bi preflight chan");
         assertTrue(headers.contains("accept"),
             "FE apiFetch gui Accept header");
     }

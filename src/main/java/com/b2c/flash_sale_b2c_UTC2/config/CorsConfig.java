@@ -26,6 +26,16 @@ import java.util.List;
 @Profile("!test & !test-local")
 public class CorsConfig implements WebMvcConfigurer {
 
+    /**
+     * Header FE được phép gửi (lowercase, explicit — không dùng "*" vì allowCredentials=true).
+     * "idempotency-key": controller đọc @RequestHeader("Idempotency-Key") (reserve, checkout).
+     * "x-idempotency-key": giữ để tương thích ngược (FE review-api vẫn gửi).
+     */
+    static final String[] ALLOWED_HEADERS = {
+        "content-type", "authorization", "x-user-id", "idempotency-key", "x-idempotency-key",
+        "accept", "origin", "referer", "user-agent"
+    };
+
     @Value("${cors.allowed-origins:http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000}")
     private String allowedOriginsRaw;
 
@@ -56,10 +66,7 @@ public class CorsConfig implements WebMvcConfigurer {
         // Fix 2026-10-18: wildcard header KHONG hop le khi allowCredentials=true.
         // Browser gui Access-Control-Request-Headers cho preflight POST co body JSON.
         // Phai list explicit theo spec W3C CORS (lowercase, comma-separated).
-        configuration.setAllowedHeaders(List.of(
-            "content-type", "authorization", "x-user-id", "x-idempotency-key",
-            "accept", "origin", "referer", "user-agent"
-        ));
+        configuration.setAllowedHeaders(List.of(ALLOWED_HEADERS));
         configuration.setExposedHeaders(List.of("Authorization", "X-Request-Id", "Idempotency-Key"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
@@ -80,10 +87,7 @@ public class CorsConfig implements WebMvcConfigurer {
         registry.addMapping("/**")
                 .allowedOrigins(originArray)
                 .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
-                .allowedHeaders(
-                    "content-type", "authorization", "x-user-id", "x-idempotency-key",
-                    "accept", "origin", "referer", "user-agent"
-                )
+                .allowedHeaders(ALLOWED_HEADERS)
                 .exposedHeaders("Authorization", "X-Request-Id", "Idempotency-Key")
                 .allowCredentials(true)
                 .maxAge(3600);
@@ -93,10 +97,7 @@ public class CorsConfig implements WebMvcConfigurer {
         registry.addMapping("/ws/**")
                 .allowedOrigins(originArray)
                 .allowedMethods("GET", "POST")
-                .allowedHeaders(
-                    "content-type", "authorization", "x-user-id", "x-idempotency-key",
-                    "accept", "origin", "referer", "user-agent"
-                )
+                .allowedHeaders(ALLOWED_HEADERS)
                 .allowCredentials(true)
                 .maxAge(3600);
     }
