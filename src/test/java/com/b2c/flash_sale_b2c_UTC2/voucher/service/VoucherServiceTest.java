@@ -55,6 +55,9 @@ class VoucherServiceTest {
     @Mock
     private com.b2c.flash_sale_b2c_UTC2.user.repository.UserRepository userRepository;
 
+    @Mock
+    private com.b2c.flash_sale_b2c_UTC2.order.repository.OrderRepository orderRepository;
+
     @InjectMocks
     private VoucherServiceImpl voucherService;
 
@@ -212,7 +215,7 @@ class VoucherServiceTest {
                 .discountAmount(new BigDecimal("50000.00"))
                 .build();
 
-        when(voucherUsageRepository.findByOrderId(1000L)).thenReturn(Optional.of(usage));
+        when(voucherUsageRepository.findAllByOrderId(1000L)).thenReturn(List.of(usage));
 
         voucherService.rollbackVoucherUsage(1000L);
 
@@ -224,7 +227,7 @@ class VoucherServiceTest {
     @Test
     @DisplayName("Bồi hoàn voucher không ném lỗi khi không tìm thấy voucher_usages")
     void rollbackVoucherUsage_NoUsageFound_ShouldDoNothing() {
-        when(voucherUsageRepository.findByOrderId(9999L)).thenReturn(Optional.empty());
+        when(voucherUsageRepository.findAllByOrderId(9999L)).thenReturn(List.of());
 
         assertDoesNotThrow(() -> voucherService.rollbackVoucherUsage(9999L));
         verify(voucherRepository, never()).save(any());
@@ -232,10 +235,62 @@ class VoucherServiceTest {
     }
 
     @Test
+    @DisplayName("Huỷ đơn neo của voucher sàn khi nhóm checkout còn đơn hiệu lực: chuyển neo, không hoàn lượt")
+    void rollbackVoucherUsage_PlatformVoucher_ReanchorsToActiveSibling() {
+        Voucher platform = Voucher.builder().id(7L).code("VIBE30K").usedQuantity(5).build();
+        com.b2c.flash_sale_b2c_UTC2.order.entity.Order anchor =
+                com.b2c.flash_sale_b2c_UTC2.order.entity.Order.builder().id(1000L).checkoutCode("CHK-1").build();
+        com.b2c.flash_sale_b2c_UTC2.order.entity.Order sibling =
+                com.b2c.flash_sale_b2c_UTC2.order.entity.Order.builder().id(1001L).checkoutCode("CHK-1").build();
+        VoucherUsage usage = VoucherUsage.builder().id(1L).voucher(platform).order(anchor)
+                .discountAmount(new BigDecimal("30000")).build();
+
+        when(voucherUsageRepository.findAllByOrderId(1000L)).thenReturn(List.of(usage));
+        when(orderRepository.findActiveCheckoutSiblingsWithPlatformVoucher("CHK-1", 7L, 1000L))
+                .thenReturn(List.of(sibling));
+
+        voucherService.rollbackVoucherUsage(1000L);
+
+        assertEquals(5, platform.getUsedQuantity());
+        assertSame(sibling, usage.getOrder());
+        verify(voucherUsageRepository).save(usage);
+        verify(voucherUsageRepository, never()).delete(any());
+    }
+
+    @Test
+    @DisplayName("Huỷ đơn cuối cùng của nhóm checkout: hoàn lượt voucher sàn và xoá usage")
+    void rollbackVoucherUsage_PlatformVoucher_RollsBackWhenNoActiveSibling() {
+        Voucher platform = Voucher.builder().id(7L).code("VIBE30K").usedQuantity(5).build();
+        com.b2c.flash_sale_b2c_UTC2.order.entity.Order anchor =
+                com.b2c.flash_sale_b2c_UTC2.order.entity.Order.builder().id(1000L).checkoutCode("CHK-1").build();
+        VoucherUsage usage = VoucherUsage.builder().id(1L).voucher(platform).order(anchor)
+                .discountAmount(new BigDecimal("30000")).build();
+
+        when(voucherUsageRepository.findAllByOrderId(1000L)).thenReturn(List.of(usage));
+        when(orderRepository.findActiveCheckoutSiblingsWithPlatformVoucher("CHK-1", 7L, 1000L))
+                .thenReturn(List.of());
+
+        voucherService.rollbackVoucherUsage(1000L);
+
+        assertEquals(4, platform.getUsedQuantity());
+        verify(voucherUsageRepository).delete(usage);
+    }
+
+    @Test
+    @DisplayName("Validate voucher sàn ném VOUCHER_NOT_PLATFORM khi mã là voucher shop")
+    void validatePlatformVoucherForCheckout_ThrowsWhenStoreVoucher() {
+        when(voucherRepository.findByCode("UTC2DISCOUNT")).thenReturn(Optional.of(sampleVoucher));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> voucherService.validatePlatformVoucherForCheckout("UTC2DISCOUNT", 1L, new BigDecimal("500000")));
+        assertEquals(VoucherErrorCode.VOUCHER_NOT_PLATFORM.getCode(), ex.getErrorCode().getCode());
+    }
+
+    @Test
     @DisplayName("Bồi hoàn voucher không ném lỗi khi orderId là null")
     void rollbackVoucherUsage_NullOrderId_ShouldDoNothing() {
         assertDoesNotThrow(() -> voucherService.rollbackVoucherUsage(null));
-        verify(voucherUsageRepository, never()).findByOrderId(any());
+        verify(voucherUsageRepository, never()).findAllByOrderId(any());
     }
 
     @Test

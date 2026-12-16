@@ -26,7 +26,17 @@ public interface VoucherService {
     BigDecimal calculateDiscountAmount(Voucher voucher, BigDecimal subtotal);
 
     /**
+     * Validate voucher sàn (store_id NULL) cho cả lần checkout.
+     *
+     * @param checkoutBaseAmount Σ (subtotal − giảm voucher shop) của các đơn shop trong lần checkout
+     * @throws com.b2c.flash_sale_b2c_UTC2.common.exception.BusinessException VOUCHER_NOT_PLATFORM nếu là voucher shop
+     */
+    Voucher validatePlatformVoucherForCheckout(String voucherCode, Long userId, BigDecimal checkoutBaseAmount);
+
+    /**
      * Bồi hoàn lại lượt dùng của voucher và xóa bản ghi voucher_usages khi đơn hàng bị hủy.
+     * Với voucher sàn dùng chung cho nhiều đơn của cùng lần checkout: nếu còn đơn khác trong nhóm
+     * chưa huỷ thì chỉ chuyển bản ghi sang đơn đó (không hoàn lượt); chỉ hoàn khi cả nhóm đã huỷ.
      *
      * @param orderId ID đơn hàng bị hủy
      */

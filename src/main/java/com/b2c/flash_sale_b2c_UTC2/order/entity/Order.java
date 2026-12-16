@@ -58,6 +58,15 @@ public class Order {
     @JoinColumn(name = "voucher_id")
     private Voucher voucher;
 
+    /** Mã nhóm checkout: các đơn tách từ cùng 1 lần checkout giỏ hàng có chung mã này. */
+    @Column(name = "checkout_code", length = 50)
+    private String checkoutCode;
+
+    /** Voucher sàn (store_id NULL) áp cho cả lần checkout, phần giảm được phân bổ vào từng đơn. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "platform_voucher_id")
+    private Voucher platformVoucher;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "shipping_address_id")
     private Address shippingAddress;
@@ -77,6 +86,21 @@ public class Order {
     @Column(name = "voucher_discount_amount", precision = 15, scale = 2)
     @Builder.Default
     private BigDecimal voucherDiscountAmount = BigDecimal.ZERO;
+
+    @Column(name = "platform_voucher_discount_amount", nullable = false, precision = 15, scale = 2)
+    @Builder.Default
+    private BigDecimal platformVoucherDiscountAmount = BigDecimal.ZERO;
+
+    @Column(name = "shipping_fee", nullable = false, precision = 15, scale = 2)
+    @Builder.Default
+    private BigDecimal shippingFee = BigDecimal.ZERO;
+
+    @Column(name = "vibe_care_fee_amount", nullable = false, precision = 15, scale = 2)
+    @Builder.Default
+    private BigDecimal vibeCareFeeAmount = BigDecimal.ZERO;
+
+    @Column(name = "buyer_note", length = 500)
+    private String buyerNote;
 
     @Column(name = "total_amount", nullable = false, precision = 15, scale = 2)
     private BigDecimal totalAmount;

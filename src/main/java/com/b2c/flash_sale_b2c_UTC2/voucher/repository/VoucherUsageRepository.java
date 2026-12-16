@@ -10,11 +10,10 @@ import org.springframework.stereotype.Repository;
 
 import java.math.BigDecimal;
 import java.util.List;
-import java.util.Optional;
 
 @Repository
 public interface VoucherUsageRepository extends JpaRepository<VoucherUsage, Long> {
-    Optional<VoucherUsage> findByOrderId(Long orderId);
+    List<VoucherUsage> findAllByOrderId(Long orderId);
     List<VoucherUsage> findByUserId(Long userId);
     long countByVoucherIdAndUserId(Long voucherId, Long userId);
     boolean existsByVoucherId(Long voucherId);

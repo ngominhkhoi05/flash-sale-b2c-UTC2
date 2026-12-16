@@ -18,6 +18,7 @@ public interface OrderMapper {
     @Mapping(source = "store.storeName", target = "storeName")
     @Mapping(source = "slot.id", target = "slotId")
     @Mapping(source = "voucher.id", target = "voucherId")
+    @Mapping(source = "platformVoucher.id", target = "platformVoucherId")
     @Mapping(target = "items", ignore = true)
     OrderResponse toResponse(Order order);
 

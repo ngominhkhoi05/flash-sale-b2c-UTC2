@@ -45,6 +45,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.mockito.ArgumentCaptor;
+import com.b2c.flash_sale_b2c_UTC2.config.CheckoutProperties;
+import com.b2c.flash_sale_b2c_UTC2.voucher.exception.VoucherErrorCode;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -109,6 +115,9 @@ class OrderServiceTest {
     @Mock
     private ImageService imageService;
 
+    @Spy
+    private CheckoutProperties checkoutProperties = new CheckoutProperties();
+
     @InjectMocks
     private OrderServiceImpl orderService;
 
@@ -149,7 +158,7 @@ class OrderServiceTest {
     void createOrders_Success() {
         CheckoutItemRequest itemReq = CheckoutItemRequest.builder().variantId(500L).quantity(1).build();
         CheckoutStoreOrderRequest storeReq = CheckoutStoreOrderRequest.builder().storeId(10L).items(List.of(itemReq)).build();
-        CreateOrderRequest request = CreateOrderRequest.builder().shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("ZALOPAY").shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
 
         when(userRepository.findById(1L)).thenReturn(Optional.of(buyer));
         when(addressRepository.findById(100L)).thenReturn(Optional.of(address));
@@ -176,7 +185,7 @@ class OrderServiceTest {
         User anotherUser = User.builder().id(999L).build();
         Address anotherAddress = Address.builder().id(200L).user(anotherUser).build();
 
-        CreateOrderRequest request = CreateOrderRequest.builder().shippingAddressId(200L).build();
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("ZALOPAY").shippingAddressId(200L).build();
 
         when(userRepository.findById(1L)).thenReturn(Optional.of(buyer));
         when(addressRepository.findById(200L)).thenReturn(Optional.of(anotherAddress));
@@ -258,7 +267,7 @@ class OrderServiceTest {
     void createOrders_ThrowsException_WhenInsufficientVariantStock() {
         CheckoutItemRequest itemReq = CheckoutItemRequest.builder().variantId(500L).quantity(25).build(); // 25 > 10 stock
         CheckoutStoreOrderRequest storeReq = CheckoutStoreOrderRequest.builder().storeId(10L).items(List.of(itemReq)).build();
-        CreateOrderRequest request = CreateOrderRequest.builder().shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("ZALOPAY").shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
 
         when(userRepository.findById(1L)).thenReturn(Optional.of(buyer));
         when(addressRepository.findById(100L)).thenReturn(Optional.of(address));
@@ -274,7 +283,7 @@ class OrderServiceTest {
     @DisplayName("Tạo đơn hàng ném lỗi khi danh sách món hàng rỗng (EMPTY_ORDER_ITEMS)")
     void createOrders_ThrowsException_WhenEmptyItems() {
         CheckoutStoreOrderRequest storeReq = CheckoutStoreOrderRequest.builder().storeId(10L).items(List.of()).build();
-        CreateOrderRequest request = CreateOrderRequest.builder().shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("ZALOPAY").shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
 
         when(userRepository.findById(1L)).thenReturn(Optional.of(buyer));
         when(addressRepository.findById(100L)).thenReturn(Optional.of(address));
@@ -294,9 +303,9 @@ class OrderServiceTest {
                 .voucherCode("DISCOUNT50")
                 .items(List.of(itemReq))
                 .build();
-        CreateOrderRequest request = CreateOrderRequest.builder().shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("ZALOPAY").shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
 
-        Voucher voucher = Voucher.builder().id(200L).code("DISCOUNT50").usedQuantity(1).build();
+        Voucher voucher = Voucher.builder().id(200L).code("DISCOUNT50").store(store).usedQuantity(1).build();
 
         when(userRepository.findById(1L)).thenReturn(Optional.of(buyer));
         when(addressRepository.findById(100L)).thenReturn(Optional.of(address));
@@ -307,7 +316,7 @@ class OrderServiceTest {
         when(voucherService.calculateDiscountAmount(eq(voucher), any(BigDecimal.class)))
                 .thenReturn(new BigDecimal("50000.00"));
 
-        Order mockOrder = Order.builder().id(1000L).orderCode("ORD-123").totalAmount(new BigDecimal("250000.00")).build();
+        Order mockOrder = Order.builder().id(1000L).orderCode("ORD-123").store(store).totalAmount(new BigDecimal("250000.00")).build();
         when(orderRepository.save(any(Order.class))).thenReturn(mockOrder);
         when(orderMapper.toResponse(any(Order.class))).thenReturn(OrderResponse.builder().id(1000L).build());
         when(orderMapper.toItemResponseList(any())).thenReturn(List.of());
@@ -583,5 +592,161 @@ class OrderServiceTest {
         assertNotNull(response);
         assertEquals(1, response.getItems().size());
         assertEquals("https://res.cloudinary.com/demo/image/upload/sample.jpg", response.getItems().get(0).getImageUrl());
+    }
+
+    // ===================== Checkout contract (FE handoff 2026-12-16) =====================
+
+    private List<Order> stubOrderSaveCapturing() {
+        List<Order> saved = new ArrayList<>();
+        AtomicLong ids = new AtomicLong(1000L);
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> {
+            Order o = inv.getArgument(0);
+            if (o.getId() == null) {
+                o.setId(ids.getAndIncrement());
+            }
+            saved.add(o);
+            return o;
+        });
+        when(orderMapper.toResponse(any(Order.class))).thenAnswer(inv -> {
+            Order o = inv.getArgument(0);
+            return OrderResponse.builder().id(o.getId()).status(o.getStatus())
+                    .totalAmount(o.getTotalAmount()).buyerNote(o.getBuyerNote()).build();
+        });
+        return saved;
+    }
+
+    @Test
+    @DisplayName("BE-1: checkout COD tự xác nhận từng đơn trong cùng transaction, không giữ chỗ TTL")
+    void createOrders_Cod_ConfirmsOrders() {
+        CheckoutItemRequest itemReq = CheckoutItemRequest.builder().variantId(500L).quantity(1).build();
+        CheckoutStoreOrderRequest storeReq = CheckoutStoreOrderRequest.builder().storeId(10L).items(List.of(itemReq)).build();
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("cod")
+                .shippingAddressId(100L).storeOrders(List.of(storeReq)).build();
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(buyer));
+        when(addressRepository.findById(100L)).thenReturn(Optional.of(address));
+        when(storeRepository.findById(10L)).thenReturn(Optional.of(store));
+        when(productVariantRepository.findById(500L)).thenReturn(Optional.of(variant));
+        List<Order> saved = stubOrderSaveCapturing();
+
+        List<OrderResponse> responses = orderService.createOrders(1L, request);
+
+        verify(paymentService).confirmCodPayment(1L, 1000L);
+        verify(paymentService, never()).createZaloPayPayment(any(), any());
+        assertEquals("CONFIRMED", responses.get(0).getStatus());
+        assertEquals("COD", responses.get(0).getPaymentMethod());
+        assertNull(saved.get(0).getExpiresAt());
+        assertNotNull(saved.get(0).getCheckoutCode());
+    }
+
+    @Test
+    @DisplayName("BE-1: paymentMethod ngoài ZALOPAY/COD bị từ chối (ORDER_400_5)")
+    void createOrders_InvalidPaymentMethod_Throws() {
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("VNPAY").shippingAddressId(100L).build();
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> orderService.createOrders(1L, request));
+        assertEquals(OrderErrorCode.INVALID_PAYMENT_METHOD.getCode(), ex.getErrorCode().getCode());
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("BE-2/3/4/5: voucher sàn phân bổ theo tỉ lệ, cộng phí ship + VibeCare, lưu ghi chú, +1 lượt dùng")
+    void createOrders_PlatformVoucher_AllocatesAndAppliesFees() {
+        Store store2 = Store.builder().id(11L).storeName("Shop B").status("APPROVED")
+                .defaultCommissionRate(new BigDecimal("0.0500")).build();
+        ProductVariant variantA = ProductVariant.builder().id(601L).variantName("A")
+                .product(Product.builder().id(61L).name("SP A").store(store).build())
+                .originalPrice(new BigDecimal("200000.00")).stockQuantity(5).build();
+        ProductVariant variantB = ProductVariant.builder().id(602L).variantName("B")
+                .product(Product.builder().id(62L).name("SP B").store(store2).build())
+                .originalPrice(new BigDecimal("100000.00")).stockQuantity(5).build();
+
+        CheckoutStoreOrderRequest reqA = CheckoutStoreOrderRequest.builder().storeId(10L)
+                .items(List.of(CheckoutItemRequest.builder().variantId(601L).quantity(1).build()))
+                .buyerNote("  Giao giờ hành chính  ").vibeCare(true).build();
+        CheckoutStoreOrderRequest reqB = CheckoutStoreOrderRequest.builder().storeId(11L)
+                .items(List.of(CheckoutItemRequest.builder().variantId(602L).quantity(1).build())).build();
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("ZALOPAY").shippingAddressId(100L)
+                .platformVoucherCode("VIBE30K").storeOrders(List.of(reqA, reqB)).build();
+
+        Voucher platform = Voucher.builder().id(7L).code("VIBE30K").usedQuantity(0).build();
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(buyer));
+        when(addressRepository.findById(100L)).thenReturn(Optional.of(address));
+        when(storeRepository.findById(10L)).thenReturn(Optional.of(store));
+        when(storeRepository.findById(11L)).thenReturn(Optional.of(store2));
+        when(productVariantRepository.findById(601L)).thenReturn(Optional.of(variantA));
+        when(productVariantRepository.findById(602L)).thenReturn(Optional.of(variantB));
+        when(voucherService.validatePlatformVoucherForCheckout(eq("VIBE30K"), eq(1L),
+                argThat(a -> a.compareTo(new BigDecimal("300000")) == 0))).thenReturn(platform);
+        when(voucherService.calculateDiscountAmount(eq(platform), any(BigDecimal.class)))
+                .thenReturn(new BigDecimal("10000.00"));
+        List<Order> saved = stubOrderSaveCapturing();
+
+        List<OrderResponse> responses = orderService.createOrders(1L, request);
+
+        assertEquals(2, responses.size());
+        Order a = saved.get(0);
+        Order b = saved.get(1);
+
+        // Phân bổ 10.000 theo tỉ lệ 200k:100k -> 6.666 + 3.334 (phần dư dồn đơn cuối)
+        assertEquals(0, new BigDecimal("6666").compareTo(a.getPlatformVoucherDiscountAmount()));
+        assertEquals(0, new BigDecimal("3334").compareTo(b.getPlatformVoucherDiscountAmount()));
+        assertEquals(0, new BigDecimal("10000").compareTo(
+                a.getPlatformVoucherDiscountAmount().add(b.getPlatformVoucherDiscountAmount())));
+
+        // Phí ship 30k (subtotal < 300k), VibeCare 15k chỉ đơn A
+        assertEquals(0, new BigDecimal("30000").compareTo(a.getShippingFee()));
+        assertEquals(0, new BigDecimal("15000").compareTo(a.getVibeCareFeeAmount()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(b.getVibeCareFeeAmount()));
+
+        // total = base − voucher sàn + ship + VibeCare
+        assertEquals(0, new BigDecimal("238334").compareTo(a.getTotalAmount()));
+        assertEquals(0, new BigDecimal("126666").compareTo(b.getTotalAmount()));
+
+        // Sàn chịu voucher sàn: seller = base − hoa hồng(base) + ship
+        assertEquals(0, new BigDecimal("220000").compareTo(a.getSellerAmount()));
+        assertEquals(0, new BigDecimal("18334").compareTo(a.getPlatformFee()));
+
+        assertEquals("Giao giờ hành chính", a.getBuyerNote());
+        assertNull(b.getBuyerNote());
+        assertSame(platform, a.getPlatformVoucher());
+        assertEquals(a.getCheckoutCode(), b.getCheckoutCode());
+
+        // +1 lượt dùng một lần cho cả checkout, 1 bản ghi usage neo vào đơn đầu
+        assertEquals(1, platform.getUsedQuantity());
+        verify(voucherRepository, times(1)).save(platform);
+        ArgumentCaptor<VoucherUsage> usageCaptor = ArgumentCaptor.forClass(VoucherUsage.class);
+        verify(voucherUsageRepository, times(1)).save(usageCaptor.capture());
+        assertSame(a, usageCaptor.getValue().getOrder());
+        assertEquals(0, new BigDecimal("10000").compareTo(usageCaptor.getValue().getDiscountAmount()));
+    }
+
+    @Test
+    @DisplayName("BE-2: gửi voucher sàn trong storeOrders[].voucherCode bị từ chối (VOUCHER_400_NOT_STORE)")
+    void createOrders_PlatformVoucherInStoreOrder_Throws() {
+        CheckoutStoreOrderRequest storeReq = CheckoutStoreOrderRequest.builder().storeId(10L).voucherCode("VIBE30K")
+                .items(List.of(CheckoutItemRequest.builder().variantId(500L).quantity(1).build())).build();
+        CreateOrderRequest request = CreateOrderRequest.builder().paymentMethod("ZALOPAY").shippingAddressId(100L)
+                .storeOrders(List.of(storeReq)).build();
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(buyer));
+        when(addressRepository.findById(100L)).thenReturn(Optional.of(address));
+        when(storeRepository.findById(10L)).thenReturn(Optional.of(store));
+        when(productVariantRepository.findById(500L)).thenReturn(Optional.of(variant));
+        when(voucherService.validateVoucherForOrder(eq("VIBE30K"), eq(1L), eq(10L), any(BigDecimal.class)))
+                .thenReturn(Voucher.builder().id(7L).code("VIBE30K").usedQuantity(0).build());
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> orderService.createOrders(1L, request));
+        assertEquals(VoucherErrorCode.VOUCHER_NOT_STORE.getCode(), ex.getErrorCode().getCode());
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Phân bổ theo tỉ lệ: làm tròn xuống đến đồng, phần dư dồn phần tử cuối")
+    void allocateProportionally_RemainderGoesToLast() {
+        List<BigDecimal> shares = OrderServiceImpl.allocateProportionally(new BigDecimal("100"),
+                List.of(BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE));
+        assertEquals(List.of(new BigDecimal("33"), new BigDecimal("33"), new BigDecimal("34")), shares);
     }
 }

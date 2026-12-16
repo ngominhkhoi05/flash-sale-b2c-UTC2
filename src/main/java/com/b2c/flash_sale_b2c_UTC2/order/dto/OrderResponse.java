@@ -26,6 +26,12 @@ public class OrderResponse {
     private String shippingAddressText;
     private BigDecimal subtotalAmount;
     private BigDecimal voucherDiscountAmount;
+    private String checkoutCode;
+    private Long platformVoucherId;
+    private BigDecimal platformVoucherDiscountAmount;
+    private BigDecimal shippingFee;
+    private BigDecimal vibeCareFeeAmount;
+    private String buyerNote;
     private BigDecimal totalAmount;
     private BigDecimal commissionRate;
     private BigDecimal platformFee;

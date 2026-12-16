@@ -21,6 +21,17 @@ import java.util.Optional;
 @Repository
 public interface OrderRepository extends JpaRepository<Order, Long> {
     Optional<Order> findByOrderCode(String orderCode);
+
+    /**
+     * Các đơn còn hiệu lực (chưa huỷ) trong cùng nhóm checkout, cùng voucher sàn, trừ đơn đang xét.
+     * Dùng để chuyển "neo" lượt dùng voucher sàn khi đơn neo bị huỷ.
+     */
+    @Query("SELECT o FROM Order o WHERE o.checkoutCode = :checkoutCode AND o.id <> :excludeOrderId "
+            + "AND o.platformVoucher.id = :voucherId "
+            + "AND o.status NOT IN ('CANCELLED', 'CANCELLED_USER', 'CANCELLED_TIMEOUT') ORDER BY o.id ASC")
+    List<Order> findActiveCheckoutSiblingsWithPlatformVoucher(@Param("checkoutCode") String checkoutCode,
+                                                              @Param("voucherId") Long voucherId,
+                                                              @Param("excludeOrderId") Long excludeOrderId);
     Page<Order> findByBuyerId(Long buyerId, Pageable pageable);
     Page<Order> findByBuyerIdAndStatus(Long buyerId, String status, Pageable pageable);
     Page<Order> findByStoreId(Long storeId, Pageable pageable);

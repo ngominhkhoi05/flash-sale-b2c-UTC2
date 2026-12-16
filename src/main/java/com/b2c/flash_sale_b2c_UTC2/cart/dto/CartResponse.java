@@ -21,4 +21,6 @@ public class CartResponse {
     private BigDecimal totalShippingFee;
     private BigDecimal totalAmount;
     private BigDecimal grandTotal;
+    /** Phí VibeCare mỗi đơn shop (0 = chưa hỗ trợ). FE không hard-code phí. */
+    private BigDecimal vibeCareFeePerOrder;
 }

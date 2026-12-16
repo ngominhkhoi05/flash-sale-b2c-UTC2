@@ -24,6 +24,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import com.b2c.flash_sale_b2c_UTC2.config.CheckoutProperties;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
@@ -51,6 +53,9 @@ class CartServiceTest {
 
     @Mock
     private ImageService imageService;
+
+    @Spy
+    private CheckoutProperties checkoutProperties = new CheckoutProperties();
 
     @InjectMocks
     private CartServiceImpl cartService;
@@ -109,6 +114,28 @@ class CartServiceTest {
 
         assertEquals(50L, response.getStoreGroups().get(0).getItems().get(0).getProductId());
         assertEquals(20, response.getStoreGroups().get(0).getItems().get(0).getStockQuantity());
+        assertEquals(new BigDecimal("15000"), response.getVibeCareFeePerOrder());
+    }
+
+    @Test
+    @DisplayName("Giỏ hàng tính phí ship cố định khi subtotal shop dưới ngưỡng freeship")
+    void addToCart_ShippingFeeApplied_WhenBelowFreeShippingThreshold() {
+        AddToCartRequest request = AddToCartRequest.builder().variantId(500L).quantity(1).build();
+
+        when(cartRepository.findByUserId(1L)).thenReturn(Optional.of(sampleCart));
+        when(productVariantRepository.findById(500L)).thenReturn(Optional.of(sampleVariant));
+        when(cartItemRepository.findByCartIdAndVariantId(10L, 500L)).thenReturn(Optional.empty());
+
+        CartItem savedItem = CartItem.builder().id(1000L).cart(sampleCart).variant(sampleVariant).quantity(1).build();
+        when(cartItemRepository.save(any(CartItem.class))).thenReturn(savedItem);
+        when(cartItemRepository.findByCartId(10L)).thenReturn(List.of(savedItem));
+        when(imageService.getPrimaryImagesByOwnerIds(any(ImageOwnerType.class), any())).thenReturn(java.util.Map.of());
+
+        CartResponse response = cartService.addToCart(1L, request);
+
+        assertEquals(0, new BigDecimal("30000").compareTo(response.getStoreGroups().get(0).getShippingFee()));
+        assertEquals(0, new BigDecimal("30000").compareTo(response.getTotalShippingFee()));
+        assertEquals(0, new BigDecimal("180000").compareTo(response.getTotalAmount()));
     }
 
     @Test

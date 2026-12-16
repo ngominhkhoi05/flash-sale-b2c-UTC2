@@ -17,6 +17,7 @@ import com.b2c.flash_sale_b2c_UTC2.user.repository.UserRepository;
 import com.b2c.flash_sale_b2c_UTC2.user.repository.UserRoleRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -47,6 +48,13 @@ public class AuthServiceImpl implements AuthService {
 
     private static final String REDIS_REFRESH_KEY_PREFIX = "auth:refresh:";
     private static final String REDIS_USER_TOKENS_PREFIX = "auth:user_tokens:";
+
+    /**
+     * true: khi Redis lỗi lúc kiểm tra whitelist refresh token thì vẫn cho refresh (chỉ dùng cho local dev).
+     * false (mặc định): từ chối refresh với 401 AUTH_401_REFRESH_TOKEN.
+     */
+    @Value("${auth.refresh.redis-fail-open:false}")
+    private boolean refreshRedisFailOpen;
 
     private List<String> getUserRoles(Long userId) {
         if (userId == null || userRoleRepository == null) return List.of();
@@ -210,19 +218,10 @@ public class AuthServiceImpl implements AuthService {
             throw new BusinessException(AuthErrorCode.INVALID_REFRESH_TOKEN);
         }
 
-        // Kiểm tra tồn tại trong Redis (Whitelist refresh token)
-        String redisKey = REDIS_REFRESH_KEY_PREFIX + userId + ":" + jti;
-        try {
-            Boolean exists = stringRedisTemplate.hasKey(redisKey);
-            if (Boolean.FALSE.equals(exists)) {
-                log.warn("Phát hiện Refresh Token không tồn tại hoặc đã bị thu hồi/xoay vòng trong Redis: userId={}, jti={}", userId, jti);
-                throw new BusinessException(AuthErrorCode.INVALID_REFRESH_TOKEN);
-            }
-        } catch (BusinessException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            log.warn("Không thể kiểm tra Redis Whitelist (Redis có thể đang tắt ở local dev): {}", ex.getMessage());
-        }
+        // Rotation nguyên tử: DEL vừa kiểm tra whitelist vừa thu hồi token cũ trong 1 lệnh Redis.
+        // Chỉ đúng 1 request đồng thời nhận được deleted=true; các request còn lại bị từ chối.
+        // Làm bước này TRƯỚC các bước tốn thời gian (load user, sinh JWT) để thu hẹp cửa sổ race.
+        consumeRefreshToken(userId, jti);
 
         UserDetails userDetails = userDetailsService.loadUserByUsername(userEmail);
         if (!jwtService.isTokenValid(refreshToken, userDetails)) {
@@ -235,9 +234,6 @@ public class AuthServiceImpl implements AuthService {
         if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
             throw new BusinessException(AuthErrorCode.USER_DISABLED);
         }
-
-        // Rotation: Thu hồi Refresh Token cũ
-        revokeRefreshToken(userId, jti);
 
         // Sinh cặp Access Token + Refresh Token mới
         String newAccessToken = jwtService.generateAccessToken(userDetails);
@@ -281,6 +277,43 @@ public class AuthServiceImpl implements AuthService {
         }
     }
 
+    /**
+     * Thu hồi nguyên tử refresh token khỏi whitelist. Ném INVALID_REFRESH_TOKEN nếu token
+     * không còn trong whitelist (đã logout / đã xoay vòng / đã bị request đồng thời khác dùng).
+     * Redis lỗi: fail-closed (401) trừ khi bật cờ auth.refresh.redis-fail-open (local dev).
+     */
+    private void consumeRefreshToken(Long userId, String jti) {
+        if (userId == null || jti == null) {
+            throw new BusinessException(AuthErrorCode.INVALID_REFRESH_TOKEN);
+        }
+        String redisKey = REDIS_REFRESH_KEY_PREFIX + userId + ":" + jti;
+        Boolean deleted;
+        try {
+            deleted = stringRedisTemplate.delete(redisKey);
+        } catch (Exception ex) {
+            if (refreshRedisFailOpen) {
+                log.warn("Không thể kiểm tra Redis Whitelist, bỏ qua do auth.refresh.redis-fail-open=true: userId={}, jti={}, error={}",
+                        userId, jti, ex.getMessage());
+                return;
+            }
+            log.error("Không thể kiểm tra Redis Whitelist, từ chối refresh: userId={}, jti={}, error={}",
+                    userId, jti, ex.getMessage());
+            throw new BusinessException(AuthErrorCode.INVALID_REFRESH_TOKEN);
+        }
+
+        if (!Boolean.TRUE.equals(deleted)) {
+            log.warn("Phát hiện Refresh Token không tồn tại hoặc đã bị thu hồi/xoay vòng trong Redis: userId={}, jti={}", userId, jti);
+            throw new BusinessException(AuthErrorCode.INVALID_REFRESH_TOKEN);
+        }
+
+        try {
+            stringRedisTemplate.opsForSet().remove(REDIS_USER_TOKENS_PREFIX + userId, jti);
+        } catch (Exception ex) {
+            // Set chỉ dùng để liệt kê token theo user; key whitelist đã bị xoá nên token cũ vẫn vô hiệu.
+            log.warn("Không thể xoá jti khỏi {}{}: jti={}, error={}", REDIS_USER_TOKENS_PREFIX, userId, jti, ex.getMessage());
+        }
+    }
+
     private void saveRefreshTokenInRedis(Long userId, String jti) {
         if (userId == null || jti == null) {
             return;
@@ -306,7 +339,8 @@ public class AuthServiceImpl implements AuthService {
             String setKey = REDIS_USER_TOKENS_PREFIX + userId;
             stringRedisTemplate.opsForSet().remove(setKey, jti);
         } catch (Exception ex) {
-            log.warn("Không thể thu hồi refresh token trong Redis: {}", ex.getMessage());
+            log.error("Không thể thu hồi refresh token trong Redis, cần xử lý thủ công: userId={}, jti={}, error={}",
+                    userId, jti, ex.getMessage());
         }
     }
 }

@@ -189,9 +189,12 @@ Authorization: Bearer <access_token>
 Backend áp dụng **rotation** cho Refresh Token:
 
 1. FE gọi `POST /api/v1/auth/refresh-token` với RT hiện tại.
-2. BE xác thực: kiểm tra signature, kiểm tra `type=REFRESH`, kiểm tra `exp`, kiểm tra Redis key `auth:refresh:{userId}:{jti}` tồn tại.
-3. Nếu hợp lệ: BE **xóa Redis key của RT cũ**, cấp cặp Access Token + Refresh Token mới (với `jti` mới), lưu key mới vào Redis với TTL = RT expiration.
+2. BE xác thực: kiểm tra signature, kiểm tra `type=REFRESH`, kiểm tra `exp`.
+3. BE **xoá nguyên tử** Redis key `auth:refresh:{userId}:{jti}` (một lệnh `DEL`). Chỉ khi xoá thành công (key còn tồn tại) mới cấp cặp Access Token + Refresh Token mới (với `jti` mới), lưu key mới vào Redis với TTL = RT expiration.
+   → Mỗi RT chỉ đổi được **đúng 1 lần**, kể cả khi nhiều request gửi **đồng thời** cùng một RT: 1 request nhận 200, các request còn lại nhận 401 `AUTH_401_REFRESH_TOKEN`.
 4. FE nhận về cặp token mới → phải **ghi đè** RT cũ trong storage. Nếu FE gửi lại RT cũ (đã bị thu hồi) → trả 401 `AUTH_401_REFRESH_TOKEN`.
+5. Redis lỗi khi kiểm tra whitelist → **fail-closed**: trả 401 `AUTH_401_REFRESH_TOKEN`. Chỉ profile `local` bật `auth.refresh.redis-fail-open=true` để dev không có Redis vẫn refresh được.
+6. Logout chỉ thu hồi **Refresh Token**. Access Token là JWT stateless, vẫn dùng được tới khi hết hạn (≤ 1 giờ); FE tự xoá AT phía client khi logout.
 
 ### Khi nào nhận 401
 
@@ -443,7 +446,8 @@ Làm mới cặp Access Token + Refresh Token mới. **Refresh Token Rotation đ
 | HTTP | `ApiResponse.code` | ErrorCode enum | Khi nào xảy ra |
 |---|---|---|---|
 | 400 | 400 | (validation) | `refreshToken` rỗng |
-| 401 | 401 | `AUTH_401_REFRESH_TOKEN` | (1) Sai signature / (2) `type != REFRESH` / (3) hết hạn (`exp` < now) / (4) Không có trong Redis whitelist (đã bị thu hồi bởi rotation trước đó, hoặc chưa từng được cấp) / (5) User `status != ACTIVE` |
+| 401 | 401 | `AUTH_401_REFRESH_TOKEN` | (1) Sai signature / (2) `type != REFRESH` / (3) hết hạn (`exp` < now) / (4) Không có trong Redis whitelist (đã bị thu hồi bởi rotation trước đó, đã bị một request đồng thời khác dùng, hoặc chưa từng được cấp) / (5) Redis lỗi khi kiểm tra whitelist (ngoài profile `local`) |
+| 403 | 403 | `AUTH_403_USER_DISABLED` | User `status != ACTIVE` (bị khoá / tạm ngưng) |
 
 **Response 200 (success):** Cùng schema `AuthResponse`. `data.refreshToken` sẽ là RT mới (khác RT cũ) — FE **BẮT BUỘC** phải ghi đè.
 

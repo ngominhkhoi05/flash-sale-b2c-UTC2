@@ -22,6 +22,8 @@ public enum VoucherErrorCode implements ErrorCode {
     VOUCHER_ALREADY_SAVED("VOUCHER_409_SAVED", "Mã giảm giá đã có trong kho voucher của bạn", HttpStatus.CONFLICT),
     VOUCHER_CANNOT_DELETE("VOUCHER_400_9", "Không thể xóa mã giảm giá đã có lượt sử dụng", HttpStatus.BAD_REQUEST),
     VOUCHER_CANNOT_BE_DELETED("VOUCHER_400_9", "Không thể xóa mã giảm giá đã có lượt sử dụng", HttpStatus.BAD_REQUEST),
+    VOUCHER_NOT_PLATFORM("VOUCHER_400_NOT_PLATFORM", "Mã giảm giá này là voucher của gian hàng, không dùng làm voucher sàn", HttpStatus.BAD_REQUEST),
+    VOUCHER_NOT_STORE("VOUCHER_400_NOT_STORE", "Voucher sàn phải gửi qua platformVoucherCode, không gửi trong đơn của gian hàng", HttpStatus.BAD_REQUEST),
     INVALID_TOTAL_QUANTITY("VOUCHER_400_10", "Tổng số lượng phát hành không được nhỏ hơn số lượt đã sử dụng", HttpStatus.BAD_REQUEST);
 
     private final String code;
