@@ -88,6 +88,7 @@ class FlashSalesOnProductDetailTest {
                 productReviewRepository,
                 mapper,
                 imageService,
+                null, // imageRepository not needed
                 stringRedisTemplate,
                 eventPublisher
         );

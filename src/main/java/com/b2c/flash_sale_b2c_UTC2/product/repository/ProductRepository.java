@@ -230,6 +230,13 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
     @Query("SELECT p.store.id, count(p) FROM Product p WHERE p.store.id IN :storeIds GROUP BY p.store.id")
     List<Object[]> countProductsByStoreIds(@Param("storeIds") List<Long> storeIds);
 
+    /** [storeId, activeProductCount] — số sản phẩm buyer thấy được trên shop. */
+    @Query("SELECT p.store.id, count(p) FROM Product p WHERE p.store.id IN :storeIds AND p.status = 'ACTIVE' GROUP BY p.store.id")
+    List<Object[]> countActiveProductsByStoreIds(@Param("storeIds") List<Long> storeIds);
+
+    /** 3 sản phẩm bán chạy nhất của shop (ảnh đại diện cho thẻ shop nổi bật). */
+    List<Product> findTop3ByStoreIdAndStatusOrderByTotalSoldDescIdAsc(Long storeId, String status);
+
     /**
      * Admin product list: status + categoryId + search, paged, with eager store + category.
      * Mirrors {@link #findSellerProducts(Long, String, Pageable)} but admin-side: searches across

@@ -325,18 +325,17 @@ public class ProductServiceImpl implements ProductService {
         ProductSortOption sortOption = filter.getSortOption() != null
                 ? filter.getSortOption() : ProductSortOption.CREATED_AT_DESC;
 
+        Specification<Product> spec = ProductSpecifications.fromFilterRequest(filter);
         Page<Product> productPage;
 
         if (sortOption == ProductSortOption.PRICE_ASC || sortOption == ProductSortOption.PRICE_DESC) {
-            // Price sort needs aggregate query — use dedicated methods
-            int page = pageable.getPageNumber();
-            int size = pageable.getPageSize();
-            List<Product> products = (sortOption == ProductSortOption.PRICE_ASC)
-                    ? productRepository.findAllOrderByMinPriceAsc(PageRequest.of(page, size))
-                    : productRepository.findAllOrderByMinPriceDesc(PageRequest.of(page, size));
-            productPage = new PageImpl<>(products, pageable, products.size());
+            // Giá là aggregate trên variant: thứ tự đặt trong Specification (withSort), Pageable không sort.
+            // Đi chung spec để giữ mọi bộ lọc (storeId, category, giá…) và tổng số phần tử đúng.
+            spec = spec.and(ProductSpecifications.withSort(
+                    sortOption == ProductSortOption.PRICE_ASC ? "price_asc" : "price_desc"));
+            productPage = productRepository.findAll(spec,
+                    PageRequest.of(pageable.getPageNumber(), pageable.getPageSize()));
         } else {
-            Specification<Product> spec = ProductSpecifications.fromFilterRequest(filter);
             Sort sort = buildSort(sortOption, pageable);
             Pageable sortedPageable = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sort);
             productPage = productRepository.findAll(spec, sortedPageable);

@@ -100,32 +100,45 @@ class ProductListFilterSortTest {
     }
 
     @Test
-    @DisplayName("sort=PRICE_ASC: uses findAllOrderByMinPriceAsc method")
+    @DisplayName("sort=PRICE_ASC: goes through the filter Specification (keeps storeId/category filters) with an unsorted pageable")
     void sortByPriceAsc() {
         Store s = mkStore(1L);
         Category c = mkCat(1);
         Instant n = Instant.now();
+        Product p3 = mkProd(3L, s, c, n, 10);
         Product p1 = mkProd(1L, s, c, n, 10);
         Product p2 = mkProd(2L, s, c, n, 10);
-        Product p3 = mkProd(3L, s, c, n, 10);
-        List<Product> sorted = List.of(p3, p1, p2);
-        when(productRepository.findAllOrderByMinPriceAsc(any())).thenReturn(sorted);
-        ProductVariant v3 = ProductVariant.builder()
-                .id(3L).product(p3).originalPrice(BigDecimal.valueOf(30)).status("ACTIVE").build();
-        ProductVariant v1 = ProductVariant.builder()
-                .id(1L).product(p1).originalPrice(BigDecimal.valueOf(50)).status("ACTIVE").build();
-        ProductVariant v2 = ProductVariant.builder()
-                .id(2L).product(p2).originalPrice(BigDecimal.valueOf(100)).status("ACTIVE").build();
-        when(productVariantRepository.findByProductIdInAndStatus(any(), eq("ACTIVE")))
-                .thenReturn(List.of(v3, v1, v2));
-        when(imageService.getPrimaryImagesByOwnerIds(any(), any())).thenReturn(Map.of());
+        // Repository already returns rows ordered by min price; total is the real filtered count, not the page size.
+        when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(p3, p1, p2), PageRequest.of(0, 3), 57));
         ProductFilterRequest f = new ProductFilterRequest();
+        f.setStoreId(1L);
         f.setSortOption(ProductSortOption.PRICE_ASC);
-        PageResponse<ProductSummaryResponse> r = productService.getPublicProducts(f, PageRequest.of(0, 20));
-        assertEquals(3, r.getItems().size());
-        assertEquals(3L, r.getItems().get(0).getId());
-        assertEquals(1L, r.getItems().get(1).getId());
-        assertEquals(2L, r.getItems().get(2).getId());
+
+        PageResponse<ProductSummaryResponse> r = runSvc(f, PageRequest.of(0, 3));
+
+        assertEquals(List.of(3L, 1L, 2L), r.getItems().stream().map(ProductSummaryResponse::getId).toList());
+        assertEquals(57, r.getTotalElements());
+        org.mockito.ArgumentCaptor<Pageable> pageable = org.mockito.ArgumentCaptor.forClass(Pageable.class);
+        verify(productRepository).findAll(any(Specification.class), pageable.capture());
+        assertTrue(pageable.getValue().getSort().isUnsorted(), "price order comes from the Specification, not Pageable sort");
+        verify(productRepository, never()).findAllOrderByMinPriceAsc(any());
+        verify(productRepository, never()).findAllOrderByMinPriceDesc(any());
+    }
+
+    @Test
+    @DisplayName("sort=PRICE_DESC: also goes through the filter Specification")
+    void sortByPriceDesc() {
+        Product p1 = mkProd(1L, mkStore(1L), mkCat(1), Instant.now(), 10);
+        when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(p1), PageRequest.of(0, 20), 1));
+        ProductFilterRequest f = new ProductFilterRequest();
+        f.setSortOption(ProductSortOption.PRICE_DESC);
+
+        PageResponse<ProductSummaryResponse> r = runSvc(f, PageRequest.of(0, 20));
+
+        assertEquals(1, r.getItems().size());
+        verify(productRepository, never()).findAllOrderByMinPriceDesc(any());
     }
 
     @Test

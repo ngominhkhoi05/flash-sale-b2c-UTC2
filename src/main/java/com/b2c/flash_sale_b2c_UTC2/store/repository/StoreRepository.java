@@ -1,6 +1,7 @@
 package com.b2c.flash_sale_b2c_UTC2.store.repository;
 
 import com.b2c.flash_sale_b2c_UTC2.store.entity.Store;
+import com.b2c.flash_sale_b2c_UTC2.store.enums.StoreTier;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -20,11 +21,11 @@ public interface StoreRepository extends JpaRepository<Store, Long> {
     long countByStatus(String status);
 
     /**
-     * Find featured stores (approved status). Order by creation date DESC.
-     * Used by GET /api/v1/stores/featured endpoint.
+     * Find featured stores: APPROVED stores of the given tier (homepage dùng OFFICIAL_MALL).
+     * Order by creation date DESC. Used by GET /api/v1/stores/featured endpoint.
      */
-    @Query("SELECT s FROM Store s WHERE s.status = 'APPROVED' ORDER BY s.createdAt DESC")
-    List<Store> findFeaturedStores(Pageable pageable);
+    @Query("SELECT s FROM Store s WHERE s.status = 'APPROVED' AND s.tier = :tier ORDER BY s.createdAt DESC, s.id DESC")
+    List<Store> findFeaturedStores(@Param("tier") StoreTier tier, Pageable pageable);
 
     /**
      * Find stores for Admin with optional status and search filters (store name, owner name/email/phone).

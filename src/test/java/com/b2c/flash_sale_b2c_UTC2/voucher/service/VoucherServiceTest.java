@@ -362,31 +362,6 @@ class VoucherServiceTest {
     }
 
     @Test
-    @DisplayName("Lấy danh sách voucher toàn sàn thành công")
-    void getPlatformVouchers_Success() {
-        when(voucherRepository.findByStoreIdIsNull()).thenReturn(List.of(sampleVoucher));
-        when(voucherMapper.toResponse(sampleVoucher)).thenReturn(VoucherResponse.builder().id(100L).code("UTC2DISCOUNT").build());
-
-        List<VoucherResponse> responses = voucherService.getPlatformVouchers();
-
-        assertNotNull(responses);
-        assertEquals(1, responses.size());
-        assertEquals("UTC2DISCOUNT", responses.get(0).getCode());
-    }
-
-    @Test
-    @DisplayName("Lấy danh sách voucher của gian hàng thành công")
-    void getStoreVouchers_Success() {
-        when(voucherRepository.findByStoreId(10L)).thenReturn(List.of(sampleVoucher));
-        when(voucherMapper.toResponse(sampleVoucher)).thenReturn(VoucherResponse.builder().id(100L).code("UTC2DISCOUNT").build());
-
-        List<VoucherResponse> responses = voucherService.getStoreVouchers(10L);
-
-        assertNotNull(responses);
-        assertEquals(1, responses.size());
-    }
-
-    @Test
     @DisplayName("Seller lấy danh sách voucher của gian hàng mình thành công")
     void getMyStoreVouchers_Success() {
         when(storeRepository.findByUserId(1L)).thenReturn(Optional.of(sampleStore));
@@ -397,6 +372,8 @@ class VoucherServiceTest {
 
         assertNotNull(responses);
         assertEquals(1, responses.size());
+        // Seller vẫn thấy cả mã hết hạn / tạm dừng: không dùng bộ lọc "còn dùng được" của buyer.
+        verify(voucherRepository, never()).findUsableByStoreId(anyLong(), any());
     }
 
     @Test
@@ -597,5 +574,35 @@ class VoucherServiceTest {
         assertEquals(VoucherErrorCode.VOUCHER_CANNOT_DELETE, ex.getErrorCode());
         verify(voucherRepository, never()).delete(any());
     }
-}
 
+    @Test
+    @DisplayName("Voucher sàn công khai: chỉ lấy mã còn dùng được tại thời điểm hiện tại (không trả mã hết hạn)")
+    void getPlatformVouchers_onlyUsableNow() {
+        Voucher platform = Voucher.builder().id(7L).code("VMS1212").status("ACTIVE").build();
+        VoucherResponse mapped = new VoucherResponse();
+        when(voucherRepository.findUsablePlatformVouchers(any(Instant.class))).thenReturn(List.of(platform));
+        when(voucherMapper.toResponse(platform)).thenReturn(mapped);
+        Instant before = Instant.now();
+
+        List<VoucherResponse> result = voucherService.getPlatformVouchers();
+
+        assertEquals(List.of(mapped), result);
+        org.mockito.ArgumentCaptor<Instant> now = org.mockito.ArgumentCaptor.forClass(Instant.class);
+        verify(voucherRepository).findUsablePlatformVouchers(now.capture());
+        assertFalse(now.getValue().isBefore(before));
+        verify(voucherRepository, never()).findByStoreIdIsNull();
+    }
+
+    @Test
+    @DisplayName("Voucher của shop công khai: chỉ lấy mã còn dùng được tại thời điểm hiện tại")
+    void getStoreVouchers_onlyUsableNow() {
+        VoucherResponse mapped = new VoucherResponse();
+        when(voucherRepository.findUsableByStoreId(eq(10L), any(Instant.class))).thenReturn(List.of(sampleVoucher));
+        when(voucherMapper.toResponse(sampleVoucher)).thenReturn(mapped);
+
+        List<VoucherResponse> result = voucherService.getStoreVouchers(10L);
+
+        assertEquals(List.of(mapped), result);
+        verify(voucherRepository, never()).findByStoreId(10L);
+    }
+}

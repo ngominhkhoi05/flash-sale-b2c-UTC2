@@ -71,6 +71,9 @@ public class ProductController {
             @Parameter(description = "Lọc theo category ID")
             @RequestParam(value = "categoryId", required = false) Integer categoryId,
 
+            @Parameter(description = "Chỉ sản phẩm của gian hàng (store ID) — dùng cho trang shop")
+            @RequestParam(value = "storeId", required = false) Long storeId,
+
             @Parameter(description = "Từ khoá tìm kiếm theo tên sản phẩm")
             @RequestParam(value = "keyword", required = false) String keyword,
 
@@ -101,6 +104,7 @@ public class ProductController {
     ) {
         ProductFilterRequest filter = ProductFilterRequest.builder()
                 .categoryId(categoryId)
+                .storeId(storeId)
                 .keyword(keyword)
                 .minPrice(minPrice)
                 .maxPrice(maxPrice)

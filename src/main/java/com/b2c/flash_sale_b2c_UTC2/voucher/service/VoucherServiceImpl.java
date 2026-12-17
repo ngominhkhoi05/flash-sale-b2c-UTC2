@@ -117,14 +117,15 @@ public class VoucherServiceImpl implements VoucherService {
     @Override
     @Transactional(readOnly = true)
     public List<VoucherResponse> getPlatformVouchers() {
-        List<Voucher> vouchers = voucherRepository.findByStoreIdIsNull();
+        // Chỉ mã buyer dùng được ngay: bỏ mã hết hạn / chưa bắt đầu / tạm dừng / hết lượt.
+        List<Voucher> vouchers = voucherRepository.findUsablePlatformVouchers(Instant.now());
         return vouchers.stream().map(voucherMapper::toResponse).toList();
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<VoucherResponse> getStoreVouchers(Long storeId) {
-        List<Voucher> vouchers = voucherRepository.findByStoreId(storeId);
+        List<Voucher> vouchers = voucherRepository.findUsableByStoreId(storeId, Instant.now());
         return vouchers.stream().map(voucherMapper::toResponse).toList();
     }
 
@@ -133,7 +134,8 @@ public class VoucherServiceImpl implements VoucherService {
     public List<VoucherResponse> getMyStoreVouchers(Long sellerUserId) {
         Store store = storeRepository.findByUserId(sellerUserId)
                 .orElseThrow(() -> new BusinessException(StoreErrorCode.STORE_NOT_FOUND));
-        return getStoreVouchers(store.getId());
+        // Seller quản lý mọi mã của shop mình, kể cả hết hạn / tạm dừng — khác danh sách công khai cho buyer.
+        return voucherRepository.findByStoreId(store.getId()).stream().map(voucherMapper::toResponse).toList();
     }
 
     @Override

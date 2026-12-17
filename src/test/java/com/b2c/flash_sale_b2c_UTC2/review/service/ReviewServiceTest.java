@@ -76,7 +76,9 @@ class ReviewServiceTest {
     void setUp() {
         // Manually instantiate to avoid InjectMocks issues
         reviewService = new com.b2c.flash_sale_b2c_UTC2.review.service.ReviewServiceImpl(
-                productReviewRepository, productRepository, imageRepository, userRepository, storeRepository);
+                productReviewRepository, productRepository, imageRepository, userRepository, storeRepository,
+                org.mockito.Mockito.mock(com.b2c.flash_sale_b2c_UTC2.order.repository.OrderRepository.class),
+                org.mockito.Mockito.mock(com.b2c.flash_sale_b2c_UTC2.order.repository.OrderItemRepository.class));
 
         user1 = User.builder().id(1L).fullName("User One").build();
         user2 = User.builder().id(2L).fullName("User Two").build();

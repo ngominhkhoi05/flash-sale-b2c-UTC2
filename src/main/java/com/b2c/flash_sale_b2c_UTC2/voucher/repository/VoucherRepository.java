@@ -21,6 +21,24 @@ public interface VoucherRepository extends JpaRepository<Voucher, Long> {
     List<Voucher> findByStoreId(Long storeId);
     List<Voucher> findByStoreIdIsNull();
 
+    /**
+     * Voucher sàn buyer thấy được: đang ACTIVE, đã bắt đầu, chưa hết hạn, còn lượt. Sắp hết hạn lên trước.
+     */
+    @Query("SELECT v FROM Voucher v WHERE v.store IS NULL AND v.status = 'ACTIVE' " +
+           "AND v.startTime <= :now AND v.endTime > :now " +
+           "AND COALESCE(v.usedQuantity, 0) < v.totalQuantity " +
+           "ORDER BY v.endTime ASC, v.id ASC")
+    List<Voucher> findUsablePlatformVouchers(@Param("now") Instant now);
+
+    /**
+     * Voucher của một shop buyer thấy được (cùng điều kiện như voucher sàn).
+     */
+    @Query("SELECT v FROM Voucher v WHERE v.store.id = :storeId AND v.status = 'ACTIVE' " +
+           "AND v.startTime <= :now AND v.endTime > :now " +
+           "AND COALESCE(v.usedQuantity, 0) < v.totalQuantity " +
+           "ORDER BY v.endTime ASC, v.id ASC")
+    List<Voucher> findUsableByStoreId(@Param("storeId") Long storeId, @Param("now") Instant now);
+
     @Query("SELECT v FROM Voucher v WHERE v.store.id = :storeId " +
            "AND (:status IS NULL OR :status = 'ALL' " +
            "     OR (:status = 'ACTIVE' AND v.status = 'ACTIVE' AND v.endTime > :now) " +
