@@ -110,6 +110,7 @@ class ProductServiceDetailResponseTest {
                 productReviewRepository,
                 productVariantMapper,
                 imageService,
+                null, // imageRepository not needed
                 stringRedisTemplate,
                 eventPublisher
         );

@@ -36,6 +36,18 @@ public class ProductSpecifications {
     }
 
     /**
+     * Filter by storeId (trang gian hàng). So sánh FK trực tiếp, không thêm join.
+     */
+    public static Specification<Product> storeEquals(Long storeId) {
+        return (root, query, cb) -> {
+            if (storeId == null) {
+                return cb.conjunction();
+            }
+            return cb.equal(root.get("store").get("id"), storeId);
+        };
+    }
+
+    /**
      * Filter by categoryId.
      */
     public static Specification<Product> categoryEquals(Integer categoryId) {
@@ -211,7 +223,6 @@ public class ProductSpecifications {
      */
     public static Specification<Product> hasActiveFlashSale() {
         return (root, query, cb) -> {
-            query.distinct(true);
             Subquery<Long> subquery = query.subquery(Long.class);
             var fsiRoot = subquery.from(com.b2c.flash_sale_b2c_UTC2.flashsale.entity.FlashSaleItem.class);
             subquery.select(fsiRoot.get("id"));
@@ -230,7 +241,6 @@ public class ProductSpecifications {
      */
     public static Specification<Product> hasDiscount() {
         return (root, query, cb) -> {
-            query.distinct(true);
             Subquery<BigDecimal> minPriceSub = query.subquery(BigDecimal.class);
             var vMin = minPriceSub.from(com.b2c.flash_sale_b2c_UTC2.product.entity.ProductVariant.class);
             minPriceSub.select(cb.min(vMin.get("originalPrice")));
@@ -285,6 +295,7 @@ public class ProductSpecifications {
      */
     public static Specification<Product> fromFilterRequest(ProductFilterRequest filter) {
         Specification<Product> spec = Specification.where(isActiveWithApprovedStore())
+                .and(storeEquals(filter.getStoreId()))
                 .and(categoryEquals(filter.getCategoryId()))
                 .and(categoryIn(filter.getCategories()))
                 .and(nameContains(filter.getKeyword()))

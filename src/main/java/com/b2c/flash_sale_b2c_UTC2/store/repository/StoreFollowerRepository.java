@@ -15,4 +15,8 @@ public interface StoreFollowerRepository extends JpaRepository<StoreFollower, Lo
 
     @Query("SELECT COUNT(sf) FROM StoreFollower sf WHERE sf.store.id = :storeId")
     long countByStoreId(@Param("storeId") Long storeId);
+
+    /** [storeId, followerCount] cho nhiều shop trong một query. */
+    @Query("SELECT sf.store.id, COUNT(sf) FROM StoreFollower sf WHERE sf.store.id IN :storeIds GROUP BY sf.store.id")
+    java.util.List<Object[]> countByStoreIds(@Param("storeIds") java.util.List<Long> storeIds);
 }

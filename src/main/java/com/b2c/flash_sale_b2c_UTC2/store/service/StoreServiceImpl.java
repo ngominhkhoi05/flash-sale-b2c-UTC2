@@ -64,6 +64,7 @@ public class StoreServiceImpl implements StoreService {
     private final OrderRepository orderRepository;
     private final ProductVariantRepository productVariantRepository;
     private final ProductReviewRepository productReviewRepository;
+    private final com.b2c.flash_sale_b2c_UTC2.store.repository.StoreFollowerRepository storeFollowerRepository;
     private final StoreMapper storeMapper;
     private final AddressMapper addressMapper;
     private final ImageService imageService;
@@ -274,26 +275,76 @@ public class StoreServiceImpl implements StoreService {
     @Transactional(readOnly = true)
     public List<FeaturedStoreResponse> getFeaturedStores(int limit) {
         int safeLimit = Math.max(1, Math.min(8, limit));
+        // Section "SHOP NỔI BẬT CHÍNH HÃNG" → chỉ shop Mall đã duyệt.
         List<Store> stores = storeRepository.findFeaturedStores(
+                com.b2c.flash_sale_b2c_UTC2.store.enums.StoreTier.OFFICIAL_MALL,
                 org.springframework.data.domain.PageRequest.of(0, safeLimit));
-        return stores.stream()
-                .map(this::toFeaturedStoreResponse)
-                .toList();
+        if (stores.isEmpty()) {
+            return List.of();
+        }
+        List<Long> storeIds = stores.stream().map(Store::getId).toList();
+        java.util.Map<Long, Double> ratings = toLongDoubleMap(productReviewRepository.avgRatingsByStoreIds(storeIds));
+        java.util.Map<Long, Long> ratingCounts = toLongLongMap(productReviewRepository.countRatingsByStoreIds(storeIds));
+        java.util.Map<Long, Long> followers = toLongLongMap(storeFollowerRepository.countByStoreIds(storeIds));
+        java.util.Map<Long, Long> productCounts = toLongLongMap(productRepository.countActiveProductsByStoreIds(storeIds));
+
+        // Ảnh: 3 sản phẩm bán chạy nhất mỗi shop (≤ 8 shop → ≤ 8 query nhỏ) + 1 batch ảnh primary.
+        java.util.Map<Long, List<Long>> topProductIds = new java.util.HashMap<>();
+        for (Long storeId : storeIds) {
+            topProductIds.put(storeId, productRepository
+                    .findTop3ByStoreIdAndStatusOrderByTotalSoldDescIdAsc(storeId, "ACTIVE")
+                    .stream().map(com.b2c.flash_sale_b2c_UTC2.product.entity.Product::getId).toList());
+        }
+        List<Long> allProductIds = topProductIds.values().stream().flatMap(List::stream).toList();
+        java.util.Map<Long, com.b2c.flash_sale_b2c_UTC2.image.dto.ImageResponse> images = allProductIds.isEmpty()
+                ? java.util.Map.of()
+                : imageService.getPrimaryImagesByOwnerIds(
+                        com.b2c.flash_sale_b2c_UTC2.image.enums.ImageOwnerType.PRODUCT, allProductIds);
+
+        return stores.stream().map(store -> {
+            Long id = store.getId();
+            List<String> thumbnails = topProductIds.getOrDefault(id, List.of()).stream()
+                    .map(images::get)
+                    .filter(java.util.Objects::nonNull)
+                    .map(com.b2c.flash_sale_b2c_UTC2.image.dto.ImageResponse::getUrl)
+                    .filter(url -> url != null && !url.isBlank())
+                    .toList();
+            double avg = ratings.getOrDefault(id, 0.0);
+            return FeaturedStoreResponse.builder()
+                    .id(id)
+                    .name(store.getStoreName())
+                    .logoUrl(resolveStoreLogoUrl(store))
+                    .verified(store.getTier() == com.b2c.flash_sale_b2c_UTC2.store.enums.StoreTier.OFFICIAL_MALL)
+                    .rating(Math.round(avg * 10.0) / 10.0)
+                    .totalRatings(ratingCounts.getOrDefault(id, 0L))
+                    .followers(followers.getOrDefault(id, 0L))
+                    .productThumbnails(thumbnails)
+                    .totalProducts(productCounts.getOrDefault(id, 0L).intValue())
+                    .createdAt(store.getCreatedAt())
+                    .build();
+        }).toList();
     }
 
-    private FeaturedStoreResponse toFeaturedStoreResponse(Store store) {
-        return FeaturedStoreResponse.builder()
-                .id(store.getId())
-                .name(store.getStoreName())
-                .logoUrl(resolveStoreLogoUrl(store))
-                .verified(true)
-                .rating(0.0)
-                .totalRatings(0L)
-                .followers(0L)
-                .productThumbnails(java.util.Collections.emptyList())
-                .totalProducts(0)
-                .createdAt(store.getCreatedAt())
-                .build();
+    private static java.util.Map<Long, Long> toLongLongMap(List<Object[]> rows) {
+        java.util.Map<Long, Long> map = new java.util.HashMap<>();
+        if (rows != null) {
+            for (Object[] row : rows) {
+                map.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+            }
+        }
+        return map;
+    }
+
+    private static java.util.Map<Long, Double> toLongDoubleMap(List<Object[]> rows) {
+        java.util.Map<Long, Double> map = new java.util.HashMap<>();
+        if (rows != null) {
+            for (Object[] row : rows) {
+                if (row[1] != null) {
+                    map.put(((Number) row[0]).longValue(), ((Number) row[1]).doubleValue());
+                }
+            }
+        }
+        return map;
     }
 
     private String resolveStoreLogoUrl(Store store) {
